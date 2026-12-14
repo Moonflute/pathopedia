@@ -32,7 +32,7 @@ export {createThreeLoop} from './city-three-performance.mjs';
 
 const assetRoot=new URL('../assets/city3d/',import.meta.url);
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
-const release=root=>{const geometries=new Set(),materials=new Set(),textures=new Set();root?.traverse(o=>{if(o.geometry)geometries.add(o.geometry);for(const m of [o.material].flat().filter(Boolean)){materials.add(m);if(m.map)textures.add(m.map);}});for(const g of geometries)g.dispose();for(const t of textures)t.dispose();for(const m of materials)m.dispose();};
+const release=root=>{const geometries=new Set(),materials=new Set(),textures=new Set();root?.traverse(o=>{if(o.isInstancedMesh)o.dispose();if(o.geometry)geometries.add(o.geometry);for(const m of [o.material].flat().filter(Boolean)){materials.add(m);if(m.map)textures.add(m.map);}});for(const g of geometries)g.dispose();for(const t of textures)t.dispose();for(const m of materials)m.dispose();};
 export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,onPilotChange){
  const map=canvas.parentElement,game=canvas.closest('.cc-game'),abort=new AbortController(),compactHud=matchMedia('(max-width:760px), (max-width:1100px) and (max-height:620px)');
  const status=document.createElement('div');status.className='cc-three-loading';status.setAttribute('role','status');status.textContent='작은 마을을 짓는 중…';map.append(status);
@@ -49,9 +49,10 @@ export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,on
  const controls=new OrbitControls(camera,canvas);controls.enableDamping=true;controls.dampingFactor=.14;controls.screenSpacePanning=false;controls.panSpeed=.8;controls.rotateSpeed=.55;
  controls.minPolarAngle=Math.PI*.2;controls.maxPolarAngle=Math.PI*.36;controls.minAzimuthAngle=-.6;controls.maxAzimuthAngle=1.45;
  controls.mouseButtons={LEFT:T.MOUSE.PAN,MIDDLE:T.MOUSE.DOLLY,RIGHT:T.MOUSE.ROTATE};controls.touches={ONE:T.TOUCH.PAN,TWO:T.TOUCH.DOLLY_ROTATE};controls.zoomToCursor=true;
- const actor=createActors(profile);scene.add(actor.root);const editOverlay=createEditorOverlay();scene.add(editOverlay.root);let assetCache=null,villageLayout=null,villageEditId=null,currentEditor=null,currentRun=null,newBundle=null,wantNewAssets=readCityAssets();
+ const actor=createActors(profile);scene.add(actor.root);
+ let editOverlay=null,assetCache=null,villageLayout=null,currentEditor=null,currentRun=null,newBundle=null;
  const selection=new T.Mesh(new T.TorusGeometry(2.33,.035,4,60),new T.MeshBasicMaterial({color:0xd1ae6c}));selection.rotation.x=-Math.PI/2;scene.add(selection);
- let framed=false,village=null,homeScene=null,disposed=false,ready=false,dirty=true,lastFrame=0,lastShadow=0,lastStats=0,frames=0,minCalls=Infinity,peakCalls=0,peakTriangles=0,width=0,height=0,fit=1,zoomTarget=null,zoomAnchor=null,inset=0,lastInspect=0,inspectHeight=170,focusTarget=null;
+ let framed=false,village=null,homeScene=null,disposed=false,ready=false,dirty=true,lastFrame=0,lastShadow=0,shadowPending=false,lastStats=0,frames=0,minCalls=Infinity,peakCalls=0,peakTriangles=0,width=0,height=0,fit=1,zoomTarget=null,zoomAnchor=null,inset=0,lastInspect=0,inspectHeight=170,focusTarget=null;
  let theme=readCityTheme();
  const calmSky=new T.Color(theme==='2'?CANAL_STYLE.sky:STYLE.sky),illSky=new T.Color(0xd69b91),warmSun=new T.Color(0xfff0dc),illSun=new T.Color(0xffc1b2);
  const watching=createCellObserver();
@@ -60,7 +61,7 @@ export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,on
  let observedBuilding=null;
  const alarms=createCityAlarms(map,{focus,signal:abort.signal});scene.add(alarms.root);
  const hostScene=createHostResponseScene(map);scene.add(hostScene.root);abort.signal.addEventListener('abort',()=>{scene.remove(hostScene.root);hostScene.dispose();},{once:true});
- const labels=Object.entries(SITES).map(([id,s])=>{const b=document.createElement('button');b.type='button';b.className='cc-three-label'+(s.detail?' cc-three-label--main':'');b.innerHTML=`<i style="background:#${s.color.toString(16)}">${{heart:'♥',lung:'O₂',gut:'▤',kidney:'≋',marrow:'✚',lymph:'Y'}[id]}</i><span>${s.label}</span><small>${s.detail?'':'연결 거점'}</small>`;b.setAttribute('aria-label',s.label+' 선택');b.addEventListener('click',()=>onSelect(id),{signal:abort.signal});labelLayer.append(b);const stage=document.createElement('em');b.append(stage);return {id,site:s,element:b};});
+ const labels=Object.entries(SITES).map(([id,s])=>{const b=document.createElement('button');b.type='button';b.className='cc-three-label'+(s.detail?' cc-three-label--main':'');b.innerHTML=`<i style="background:#${s.color.toString(16)}">${{heart:'♥',lung:'O₂',gut:'▤',kidney:'≋',marrow:'✚',lymph:'Y'}[id]}</i><span>${s.label}</span><small>${s.detail?'':'연결 거점'}</small>`;b.setAttribute('aria-label',s.label+' 선택');b.addEventListener('click',()=>onSelect(id),{signal:abort.signal});labelLayer.append(b);const stage=document.createElement('em');b.append(stage);return {id,element:b,stage,supply:b.querySelector('small')};});
  const outletLabel=document.createElement('span');outletLabel.className='cc-outlet-label';outletLabel.textContent='↗ 배출구';outletLabel.hidden=true;labelLayer.append(outletLabel);
  const inspect=document.createElement('section');inspect.className='cc-three-inspect';inspect.hidden=true;inspect.setAttribute('aria-label','선택한 세포');
  inspect.innerHTML='<header><strong data-cell-name></strong><button type="button" class="cc-cell-follow" aria-label="세포 따라가기" aria-pressed="false">◎ 따라가기 OFF</button><button type="button" class="cc-cell-close" aria-label="세포 관찰 닫기">×</button></header><dl><dt>작업</dt><dd data-cell-task></dd><dt>목적지</dt><dd data-cell-destination></dd><dt>운반 물자</dt><dd data-cell-cargo></dd><dt>항원 특이성</dt><dd data-cell-specificity></dd><dt>다음</dt><dd data-cell-next></dd><dt>대기 원인</dt><dd data-cell-waiting></dd><dt>상태</dt><dd data-cell-condition></dd></dl>';
@@ -205,7 +206,9 @@ export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,on
  const entryRings=new T.InstancedMesh(new T.TorusGeometry(1,.06,4,24),new T.MeshBasicMaterial({color:0x53d8b3,depthTest:false}),entryChoices.length);entryRings.name='infection-entry-highlights';entryRings.frustumCulled=false;entryRings.visible=false;scene.add(entryRings);const entryDummy=new T.Object3D();
  for(const entry of entryChoices){const b=document.createElement('button');b.type='button';b.className='cc-entry-choice';b.textContent=entry.label;b.setAttribute('aria-label',entry.label+' 침투 위치 선택');b.dataset.infectionEntry=entry.key;b.hidden=true;b.addEventListener('click',()=>onSelect('entry:'+entry.key),{signal:abort.signal});map.append(b);entry.button=b;}
  function updateEntryChoices(s,options){
-  const active=!!options.infectionPick&&!pilot.busy&&!currentEditor;entryRings.visible=active;let n=0;
+  const active=!!options.infectionPick&&!pilot.busy&&!currentEditor;
+  if(!active&&!entryRings.visible)return;
+  entryRings.visible=active;let n=0;
   for(const entry of entryChoices){
    const show=active&&options.infectionRoutes?.includes(entry.front);entry.button.hidden=!show;if(!show)continue;
    const p=entry.point||siteAt(s.layout,'heart'),r=1.2+Math.sin(s.time*3)*.12;entryDummy.position.set(p.x,.2,p.z);entryDummy.rotation.set(-Math.PI/2,0,0);entryDummy.scale.set(r,r,r);entryDummy.updateMatrix();entryRings.setMatrixAt(n++,entryDummy.matrix);
@@ -214,19 +217,40 @@ export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,on
   entryRings.count=n;entryRings.instanceMatrix.needsUpdate=active;
  }
  const circuitLabels=['체순환 · 심장 → 전신 → 심장','폐순환 · 심장 ⇄ 폐'].map(text=>{const e=document.createElement('span');e.className='cc-circuit-label';e.textContent=text;labelLayer.append(e);return e;});
- let labelRects=[];
+ // Placement and collision avoidance depend on the view. Infection and oxygen
+ // can change while that view is stationary, so refresh their text separately.
+ const labelMatrix=new T.Matrix4();
+ let labelRects=[],lastLabels=null;
  function updateLabels(s,options){
+  const last=lastLabels;
+  if(!last||last.layout!==s.layout||last.selected!==options.selected||last.width!==width||
+   last.height!==height||last.inset!==inset||last.compact!==compactHud.matches||!labelMatrix.equals(viewMatrix)){
+   labelMatrix.copy(viewMatrix);
+   lastLabels={layout:s.layout,selected:options.selected,width,height,inset,compact:compactHud.matches};
+   placeLabels(s,options);
+  }
+  for(const {id,element,stage,supply} of labels){
+   if(element.hidden)continue;
+   const next=s.biology?.sites[id]?.stage||'clear';
+   if(element.dataset.infection!==next){
+    element.dataset.infection=next;
+    stage.textContent=next==='clear'?'':STAGES[next];
+   }
+   const text=options.layer==='supply'?`O₂ ${Math.round(s.districts[id].oxygen)}%`:'';
+   if(supply.textContent!==text)supply.textContent=text;
+  }
+ }
+ function placeLabels(s,options){
   const occupied=labelRects=[],compact=camera.zoom<.58,top=compactHud.matches?(height<330?60:102):125;
 
   const ordered=[...labels].sort((a,b)=>(b.id===options.selected?2:b.id==='heart'?1:0)-(a.id===options.selected?2:a.id==='heart'?1:0));
   for(const {id,element} of ordered){
-   const site=siteAt(currentEditor?.draft||s.layout,id);vec.set(site.building[0],STYLE.labelHeight[id]||3.8,site.building[1]).project(camera);
+   const site=siteAt(s.layout,id);vec.set(site.building[0],STYLE.labelHeight[id]||3.8,site.building[1]).project(camera);
    const x=(vec.x+1)*width/2,y=(1-vec.y)*height/2,w=compact?30:100,rect={x:x-w/2,y:y-30,w,h:30};
    const hidden=x<20||x>width-20||y<top||y>height-inset-52||occupied.some(r=>rect.x<r.x+r.w+5&&rect.x+rect.w+5>r.x&&rect.y<r.y+r.h+5&&rect.y+rect.h+5>r.y);
    element.hidden=hidden;element.dataset.compact=String(compact);
    if(hidden)continue;occupied.push(rect);element.style.transform=`translate(${Math.round(x)}px,${Math.round(y)}px) translate(-50%,-100%)`;
-   element.classList.toggle('is-selected',options.selected===id);const bio=s.biology?.sites[id];element.dataset.infection=bio?.stage||'clear';element.querySelector('em').textContent=bio&&bio.stage!=='clear'?STAGES[bio.stage]:'';
-   element.querySelector('small').textContent=options.layer==='supply'?`O₂ ${Math.round(s.districts[id].oxygen)}%`:'';
+   element.classList.toggle('is-selected',options.selected===id);
   }
   for(const {id,site:base,element} of frontLabels){if(element.dataset.theme!==theme){element.textContent=frontText(id);element.setAttribute('aria-label',element.textContent+' 선택');element.dataset.theme=theme;}const site=id==='skin'?transformPoint(s.layout,'workshop',base):base;vec.set(site.x,id==='airway'?6.6:id==='gut'?5:2.3,site.z).project(camera);const x=(vec.x+1)*width/2,y=(1-vec.y)*height/2;
    element.hidden=x<45||x>width-45||y<top||y>height-inset-60||(id==='skin'&&camera.zoom<.85)||occupied.some(r=>Math.abs(x-r.x-r.w/2)<85&&Math.abs(y-r.y)<40);
@@ -239,17 +263,20 @@ export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,on
  }
  function draw(s,options={}){
   if(disposed||document.hidden)return;inset=options.inset||0;const previousRun=currentRun;currentRun=s;if(pilot.busy&&(previousRun!==s||options.editor||s.status!=='running'))pilot.exit();if(!framed){reset();framed=true;}const changedEditor=!!currentEditor!==!!options.editor;currentEditor=options.editor||null;
-  if(changedEditor){clearObservation();controls.enabled=!currentEditor;editorPointers.clear();editDrag=null;}
-  const layout=currentEditor?.draft||s.layout,editId=currentEditor?.selected||null;
-  if(assetCache&&(layout!==villageLayout||editId!==villageEditId))rebuild(layout,editId);
-  editOverlay.update(currentEditor);if(currentEditor)village?.movePreview(currentEditor.preview||currentEditor.draft.items[currentEditor.selected]);
-  actor.root.visible=!currentEditor;labelLayer.hidden=!!currentEditor||pilot.busy;
-  alarms.update(s,pilot.busy||!!currentEditor||!game.querySelector('.cc-start')?.hidden);
+  if(changedEditor){
+   clearObservation();controls.enabled=!currentEditor;editorPointers.clear();editDrag=null;
+   if(currentEditor&&!editOverlay){editOverlay=createEditorOverlay();scene.add(editOverlay.root);}
+   actor.root.visible=!currentEditor;
+   if(!currentEditor){editOverlay.update(null);village?.selectPreview(null);}
+   renderer.shadowMap.needsUpdate=true;
+  }
+  const layout=sceneLayout(),editId=currentEditor?.selected||null;
+  if(assetCache&&layout!==villageLayout)rebuild();
   const now=performance.now();
   if(options.frameTime!=null&&adaptive.sample(options.frameTime,ready&&!options.paused&&!currentEditor))applyQuality();
   if(!shouldRender(now,quality.fps))return;
   if(options.interpolation!=null)interpolation=options.interpolation;
-  motion.prepare(s,interpolation,options.paused);
+  if(!currentEditor)motion.prepare(s,interpolation,options.paused);
   const firstPerson=pilot.active,pilotView=firstPerson?pilot.render(now,options.paused?1:interpolation):null,renderCamera=firstPerson?pilot.camera:camera;
   if(!firstPerson){
   const cell=watching.resolve(s);
@@ -268,27 +295,92 @@ export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,on
   if(Math.abs(camera.far-range.far)>.01){camera.far=range.far;camera.updateProjectionMatrix();}
   scene.fog.near=range.fogNear;scene.fog.far=range.fogFar;camera.updateMatrixWorld();
   }else{const height=pilotView?.height||0;scene.fog.near=35+height;scene.fog.far=100+height;}
-  if(options.paused&&!dirty&&!firstPerson&&now-lastFrame<250)return;
-  lastFrame=now;viewMatrix.multiplyMatrices(renderCamera.projectionMatrix,renderCamera.matrixWorldInverse);viewFrustum.setFromProjectionMatrix(viewMatrix);actor.draw(s,{...options,motion,quality,pixelScale:firstPerson?Infinity:height*camera.zoom/(camera.top-camera.bottom),canals:village?.canals,visible:actorVisible,hiddenCell:firstPerson?pilot.cell?.id:null,eyePosition:pilotView?{...pilotView.position,y:pilotView.eye}:null,selectedCell:watching.id,readability:firstPerson?1:clamp(30/(height*camera.zoom/(camera.top-camera.bottom)),1,1.5)});village?.update(currentEditor?{...s,layout:currentEditor.draft}:s,{...options,camera:renderCamera,target:firstPerson?renderCamera.position:controls.target});homeScene?.update(s,options.homeLoop);if(!pilot.busy)updateLabels(s,options);updateEntryChoices(s,options);const site=siteAt(s.layout,options.selected);selection.visible=!!site&&!currentEditor&&!pilot.busy;selection.material.color.setHex(0xd1ae6c);if(site){selection.position.set(site.x,.08,site.z);selection.scale.setScalar(site.detail?1:.7);}
+  // Keep damping, inspection and the final shadow refresh responsive. An
+  // otherwise stationary paused view needs only the once-a-second stats frame.
+  if(dirty||!options.paused||firstPerson)shadowPending=true;
+  const shadowDue=quality.shadow&&shadowPending&&now-lastShadow>quality.shadowInterval;
+  if(options.paused&&!dirty&&!firstPerson&&!shadowDue&&now-lastFrame<1000)return;
+  if(currentEditor){
+   editOverlay.update(currentEditor);
+   village?.selectPreview(editId);
+   village?.movePreview(currentEditor.preview||layout.items[editId]);
+  }
+  lastFrame=now;
+  const hideHost=!!currentEditor||game.dataset.start==='true',hideLabels=!!currentEditor||pilot.busy;
+  if(labelLayer.hidden!==hideLabels)labelLayer.hidden=hideLabels;
+  alarms.update(s,hideHost||pilot.busy);
+  if(!currentEditor){
+   viewMatrix.multiplyMatrices(renderCamera.projectionMatrix,renderCamera.matrixWorldInverse);
+   viewFrustum.setFromProjectionMatrix(viewMatrix);
+   const pixelScale=firstPerson?Infinity:height*camera.zoom/(camera.top-camera.bottom);
+   actor.draw(s,{...options,motion,quality,pixelScale,canals:village?.canals,visible:actorVisible,
+    hiddenCell:firstPerson?pilot.cell?.id:null,eyePosition:pilotView?{...pilotView.position,y:pilotView.eye}:null,
+    selectedCell:watching.id,readability:clamp(30/pixelScale,1,1.5)});
+  }
+  village?.update(layout===s.layout?s:{...s,layout},{...options,camera:renderCamera,target:firstPerson?renderCamera.position:controls.target});
+  homeScene?.update(s,options.homeLoop);
+  if(!hideLabels)updateLabels(s,options);
+  updateEntryChoices(s,options);
+  const site=!hideLabels&&siteAt(s.layout,options.selected);
+  selection.visible=!!site;
+  if(site){selection.material.color.setHex(0xd1ae6c);selection.position.set(site.x,.08,site.z);selection.scale.setScalar(site.detail?1:.7);}
   if(pilot.choosing){if(spawnPointer&&dirty)pilot.previewSpawn(spawnHitAt(spawnPointer.x,spawnPointer.y));const point=pilot.spawnPreview;selection.visible=!!point;if(point){selection.position.set(point.x,.12,point.z);selection.scale.setScalar(.3);selection.material.color.setHex(point.valid?0x8fffd2:0xff796d);}}
-  if(quality.shadow&&now-lastShadow>quality.shadowInterval){renderer.shadowMap.needsUpdate=true;lastShadow=now;}
+  if(shadowDue){renderer.shadowMap.needsUpdate=true;lastShadow=now;shadowPending=false;}
   const illness=clamp(Math.max((75-cityHealth(s))/65,(s.inflammation-30)/70),0,1);scene.background.copy(calmSky).lerp(illSky,illness*.8);scene.fog.color.copy(scene.background);sun.color.copy(warmSun).lerp(illSun,illness);
-  const hideHost=!!currentEditor||!game.querySelector('.cc-start')?.hidden;hostScene.update(s,hideHost);hostScene.project(renderCamera,width,height,inset,hideHost||labelLayer.hidden||!!game.dataset.panel);
-  homeScene?.project(s,renderCamera,width,height,inset,hideHost||labelLayer.hidden||!!currentEditor,labelRects);
+  hostScene.update(s,hideHost);hostScene.project(renderCamera,width,height,inset,hideHost||hideLabels||!!game.dataset.panel);
+  homeScene?.project(s,renderCamera,width,height,inset,hideHost||hideLabels,labelRects);
   renderer.info.autoReset=false;renderer.info.reset();renderer.render(scene,renderCamera);if(firstPerson)pilot.renderHands(renderer);if(ready&&!options.paused&&!currentEditor)adaptive.rendered(performance.now()-now);dirty=false;frames++;minCalls=Math.min(minCalls,renderer.info.render.calls);peakCalls=Math.max(peakCalls,renderer.info.render.calls);peakTriangles=Math.max(peakTriangles,renderer.info.render.triangles);
   if(now-lastStats>1000){const label=game.querySelector('[data-city-performance]');if(label)label.textContent=`${options.paused?'일시정지':Math.round(frames*1000/(now-lastStats))+' fps'} · ${CITY_QUALITY_MODES[quality.mode]} · 목표 ${quality.fps} · DPR ${quality.dpr.toFixed(2)} · 그림자 ${quality.shadow||'OFF'} · ${minCalls===peakCalls?peakCalls:minCalls+'–'+peakCalls} draws · ${Math.round(peakTriangles/1000)}k tris · 세포 ${actor.stats.cells+actor.stats.residents}/${s.cells.length+residentCount(s)}`;lastStats=now;frames=0;minCalls=Infinity;peakCalls=0;peakTriangles=0;}
  }
- function rebuild(layout,id){const next=createVillage(assetCache,layout,id,newBundle,theme);homeScene?.dispose();homeScene=layout?createHomeostasisScene({layout,theme,bundle:newBundle,map,onSelect}):null;if(homeScene){next.root.add(homeScene.root);pilotWorld(layout,theme).setAnnexSurface(createPilotSurface(homeScene.buildings));}if(village){scene.remove(village.root);village.dispose();}village=next;villageLayout=layout;villageEditId=id;scene.add(village.root);renderer.shadowMap.needsUpdate=true;adaptive.suspend(performance.now());dirty=true;}
- function setTheme(value){const next=normalizeCityTheme(value);if(next===theme)return true;const previous=theme;theme=next;try{if(assetCache)rebuild(currentEditor?.draft||currentRun?.layout,currentEditor?.selected||null);pilot.setTheme(theme);calmSky.setHex(theme==='2'?CANAL_STYLE.sky:STYLE.sky);dirty=true;return true;}catch(error){theme=previous;console.error('City theme failed',error);return false;}}
- const assetSwitch=createAssetSwitch({load:loadCityBundle,apply(bundle){newBundle=bundle;rebuild(currentEditor?.draft||currentRun?.layout,currentEditor?.selected||null);},state(state,error){
-  game.dataset.newAssets=state;const note=game.querySelector('[data-city-asset-state]');if(note)note.textContent=state==='loading'?'불러오는 중…':state==='error'?'불러오기 실패 · 다시 체크':'';
+ function sceneLayout(){return currentEditor?.sceneLayout()||currentRun?.layout;}
+ function rebuild(){
+  const layout=sceneLayout();
+  // A pristine draft (including undo to the original) shares the live scene.
+  // Only a changed draft omits first-person surfaces and observation roofs.
+  const id=layout===currentRun?.layout?null:currentEditor?.selected;
+  const next=createVillage(assetCache,layout,id,newBundle,theme);
+  let nextHome=null;
+  try{
+   if(layout){
+    nextHome=createHomeostasisScene({layout,theme,bundle:newBundle,map,onSelect});
+    next.root.add(nextHome.root);
+    if(!id)pilotWorld(layout,theme).setAnnexSurface(createPilotSurface(nextHome.buildings));
+   }
+  }catch(error){
+   nextHome?.dispose();next.dispose();throw error;
+  }
+  homeScene?.dispose();homeScene=nextHome;
+  if(village){scene.remove(village.root);village.dispose();}
+  village=next;villageLayout=layout;lastLabels=null;
+  scene.add(village.root);renderer.shadowMap.needsUpdate=true;adaptive.suspend(performance.now());dirty=true;
+ }
+ function setTheme(value){const next=normalizeCityTheme(value);if(next===theme)return true;const previous=theme;theme=next;try{if(assetCache)rebuild();pilot.setTheme(theme);calmSky.setHex(theme==='2'?CANAL_STYLE.sky:STYLE.sky);dirty=true;return true;}catch(error){theme=previous;console.error('City theme failed',error);return false;}}
+ function showAssetState(state,error){
+  game.dataset.newAssets=state;
+  const note=game.querySelector('[data-city-asset-state]');
+  if(note)note.textContent=state==='loading'?'불러오는 중…':state==='error'?'불러오기 실패 · 다시 체크':'';
   if(error)console.error('Village asset load failed',error);
+ }
+ const assetSwitch=createAssetSwitch({load:loadCityBundle,state:showAssetState,apply(bundle){
+  const previous=newBundle;newBundle=bundle;
+  if(ready)try{rebuild();}catch(error){newBundle=previous;throw error;}
  }});
- function setNewAssets(enabled){wantNewAssets=!!enabled;if(ready)void assetSwitch.set(wantNewAssets);else game.dataset.newAssets=wantNewAssets?'loading':'off';}
+ const startWithBundle=readCityAssets();
+ let desiredAssets=startWithBundle,baseLoading=true,bundleRequest;
+ function setNewAssets(enabled){
+  desiredAssets=!!enabled;
+  // When starting without the bundle all five decoder slots are in use.
+  if(baseLoading&&!startWithBundle){showAssetState(desiredAssets?'loading':'off');return;}
+  bundleRequest=assetSwitch.set(desiredAssets);
+ }
  async function load(){
+  // Keep the existing ceiling of five concurrent decodes. Give the optional
+  // bundle a head start so a warm cache needs only one village and collision tree.
+  const batchSize=startWithBundle?2:5;
+  setNewAssets(startWithBundle);
   const loader=new GLTFLoader(),assets={},response=await fetch(new URL('sources.json',assetRoot));if(!response.ok)throw Error('Asset manifest');const manifest=await response.json();
   const names=manifest.kenney.models;let sharedMaterial=null,failed=0;
-  for(let i=0;i<names.length&&!disposed;i+=5)await Promise.all(names.slice(i,i+5).map(async name=>{
+  for(let i=0;i<names.length&&!disposed;i+=batchSize)await Promise.all(names.slice(i,i+batchSize).map(async name=>{
    try{const gltf=await loader.loadAsync(new URL(`kenney/${name}.glb`,assetRoot).href);if(disposed){release(gltf.scene);return;}
     gltf.scene.traverse(m=>{if(!m.isMesh)return;m.userData.kenney=true;m.castShadow=true;m.receiveShadow=true;
      if(!sharedMaterial){sharedMaterial=m.material;sharedMaterial.roughness=1;sharedMaterial.metalness=0;}
@@ -296,12 +388,25 @@ export function createCityThreeRenderer(canvas,onSelect,onCameraChange,onEdit,on
     });assets[name]=gltf.scene;
    }catch{failed++;}
   }));
+  baseLoading=false;
+  if(desiredAssets&&!disposed&&!newBundle){
+   // An offline or slow optional download must not hold up the playable town.
+   let timer;
+   const pending=bundleRequest??assetSwitch.set(true);
+   try{await Promise.race([pending,new Promise(resolve=>{timer=setTimeout(resolve,200);})]);}
+   finally{clearTimeout(timer);}
+  }
   if(disposed){for(const a of Object.values(assets))release(a);return;}
-  assetCache=assets;rebuild(currentEditor?.draft||currentRun?.layout,currentEditor?.selected||null);ready=true;dirty=true;renderer.shadowMap.needsUpdate=true;
+  assetCache=assets;
+  try{rebuild();}catch(error){
+   if(!newBundle)throw error;
+   await assetSwitch.set(false);
+   if(disposed)return;
+   rebuild();showAssetState('error',error);
+  }
+  ready=true;dirty=true;renderer.shadowMap.needsUpdate=true;
   game.dataset.renderer='three';game.dataset.assets=failed?'partial':'ready';status.hidden=!failed;if(failed){status.classList.add('cc-three-loading--warning');status.textContent='일부 마을 소품을 불러오지 못했습니다.';}
-  void assetSwitch.set(wantNewAssets);
-  // Keep source models until disposal: Apply rebuilds the static mesh once.
  }
  load().catch(error=>{if(disposed)return;console.error('3D village load failed',error);status.innerHTML='마을을 불러오지 못했습니다. <button type="button" data-city3d-retry>다시 열기</button> · <a href="#city">기존 도시</a>';});
- return {draw,zoom,rotate,reset,focus,home,cameraInfo,setQuality(value){adaptive.setMode(value,performance.now());applyQuality();},clearObservation,inspectPathogen(record){for(const [prefix,list] of [['enemy',currentRun?.enemies],['virus',currentRun?.physiology?.virions],['host',currentRun?.immunity?.infected],['parasite',currentRun?.immunity?.parasites]]){const target=list?.find(p=>p.recordId===record&&!p.dead);if(target){onSelect('observe');setFollowing(false);zoomTarget=null;observedBuilding=null;watching.select(prefix+target.id);lastInspect=0;dirty=true;return true;}}return false;},setNewAssets,setTheme,openPilot(){if(ready&&!currentEditor&&currentRun)pilot.open(currentRun);},exitPilot:()=>pilot.exit(),updatePilot:(s,dt)=>pilot.tick(s,dt),captureMotion:s=>motion.capture(s),beginLayout(){pilot.exit();clearObservation();zoomAnchor=null;zoomTarget=null;focusTarget=null;},invalidate(){dirty=true;},dispose(){disposed=true;pilot.dispose();scene.remove(pilot.root);abort.abort();observer.disconnect();controls.dispose();motion.reset();sun.shadow.dispose();homeScene?.dispose();village?.dispose();release(scene);assetSwitch.dispose();if(assetCache)for(const a of Object.values(assetCache))release(a);renderer.dispose();renderer.forceContextLoss();status.remove();labelLayer.remove();inspect.remove();for(const e of entryChoices)e.button.remove();alarms.dispose();delete game.dataset.cellObserved;delete game.dataset.cellFollowing;delete game.dataset.newAssets;}};
+ return {draw,zoom,rotate,reset,focus,home,cameraInfo,setQuality(value){adaptive.setMode(value,performance.now());applyQuality();},clearObservation,inspectPathogen(record){for(const [prefix,list] of [['enemy',currentRun?.enemies],['virus',currentRun?.physiology?.virions],['host',currentRun?.immunity?.infected],['parasite',currentRun?.immunity?.parasites]]){const target=list?.find(p=>p.recordId===record&&!p.dead);if(target){onSelect('observe');setFollowing(false);zoomTarget=null;observedBuilding=null;watching.select(prefix+target.id);lastInspect=0;dirty=true;return true;}}return false;},setNewAssets,setTheme,openPilot(){if(ready&&!currentEditor&&currentRun)pilot.open(currentRun);},exitPilot:()=>pilot.exit(),updatePilot:(s,dt)=>pilot.tick(s,dt),captureMotion:s=>motion.capture(s),beginLayout(){pilot.exit();clearObservation();zoomAnchor=null;zoomTarget=null;focusTarget=null;},invalidate(){dirty=true;},dispose(){disposed=true;pilot.dispose();scene.remove(pilot.root);abort.abort();observer.disconnect();controls.dispose();motion.reset();sun.shadow.dispose();homeScene?.dispose();if(village){scene.remove(village.root);village.dispose();}release(scene);assetSwitch.dispose();if(assetCache)for(const a of Object.values(assetCache))release(a);renderer.dispose();renderer.forceContextLoss();status.remove();labelLayer.remove();inspect.remove();for(const e of entryChoices)e.button.remove();alarms.dispose();delete game.dataset.cellObserved;delete game.dataset.cellFollowing;delete game.dataset.newAssets;}};
 }

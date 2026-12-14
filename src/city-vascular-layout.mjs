@@ -2,7 +2,7 @@ import {naturalWaterway,simplifyWaterway,roundWaterway,softenWaterway} from './c
 import {compileLayout,walkingRoute,walkablePoint,stationOwner,placeable,transformPoint,tissueAt,tissuePresent} from './city-tile-layout.mjs';
 import {groundPoint,groundCoordinate,workStationPoints} from './city-three-layout.mjs';
 import {CITY_CAPS} from './city-world.mjs';
-import {gridPath,roadNavigator} from './city-grid-path.mjs';
+import {gridClearance,gridPath,roadNavigator} from './city-grid-path.mjs';
 import {insideCity,rimPoint} from './city-boundary.mjs';
 import {SKIN_TISSUES} from './city-frontier-data.mjs';
 import {homeSites} from './city-homeostasis-data.mjs';
@@ -72,8 +72,15 @@ export function compileVascularLayout(layout,shape='round',obstacles=null){
  const radii=square?SQUARE_RADII:SYSTEMIC_RADII,branchRadius=(radii.artery+radii.vein)/2;
  const ringPoint=(angle,radius)=>{const p=rimPoint(angle,radius);if(!square)return p;const scale=radius*.94/Math.max(Math.abs(p.x),Math.abs(p.z));return {x:p.x*scale,z:p.z*scale};};
  const vessels=[],beds=[],lines=[];
- const allowed=p=>insideCity(p.col,p.row,1.6)&&!occupied.has(p.col+','+p.row);
- const free=p=>[[0,0],[.08,.08],[-.08,.08],[.08,-.08],[-.08,-.08]].every(([x,z])=>allowed({col:Math.round(p.x+x),row:Math.round(p.z+z)}));
+ const open=gridClearance((col,row)=>insideCity(col,row,1.6)&&!occupied.has(col+','+row));
+ const allowed=p=>open(p.col,p.row);
+ // The centre always rounds to one of the four corners. Away from tile
+ // boundaries all five samples used to query the same cell.
+ const free=p=>{
+  const left=Math.round(p.x-.08),right=Math.round(p.x+.08),top=Math.round(p.z-.08),bottom=Math.round(p.z+.08);
+  return open(left,top)&&(left===right||open(right,top))&&
+   (top===bottom||open(left,bottom)&&(left===right||open(right,bottom)));
+ };
  const clear=(a,b)=>{const steps=Math.max(2,Math.ceil(distance(a,b)*8));for(let i=0;i<=steps;i++)if(!free({x:a.x+(b.x-a.x)*i/steps,z:a.z+(b.z-a.z)*i/steps}))return false;return true;};
  const safe=p=>{if(free(p))return p;for(let r=1;r<8;r++)for(let z=-r;z<=r;z++)for(let x=-r;x<=r;x++){const q={x:Math.round(p.x)+x,z:Math.round(p.z)+z};if(free(q))return q;}return p;};
  const link=(a,b,cost=()=>1)=>{if(!square||Math.abs(a.x-b.x)<1e-6||Math.abs(a.z-b.z)<1e-6){if(clear(a,b))return [a,b];}else for(const p of [{x:b.x,z:a.z},{x:a.x,z:b.z}])if(clear(a,p)&&clear(p,b))return clean([a,p,b]);const middle=gridPath({col:Math.round(a.x),row:Math.round(a.z)},{col:Math.round(b.x),row:Math.round(b.z)},allowed,cost,12000);return simplify([a,...(middle||[]),b]);};

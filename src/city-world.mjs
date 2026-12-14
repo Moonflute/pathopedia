@@ -9,7 +9,15 @@ export const CITY_ENTRIES=Object.freeze({
  gut:{start:{x:GUT_PORTAL.x+2.4,z:-8},mouth:GUT_PORTAL,portal:{x:40,z:-8},gate:{x:29,z:-8}}
 });
 export const storedPlacement=a=>!!a&&a.col<-100;
-export const expansionCount=(s,site,kind)=>Object.entries(s.layout?.items||{}).filter(([id,a])=>id.startsWith(kind+'-'+site+'-')&&!storedPlacement(a)).length;
+export function expansionCount(s,site,kind){
+ const items=s.layout?.items;if(!items)return 0;
+ let count=0;
+ for(let n=0;n<CITY_CAPS.extensions;n++){
+  const a=items[kind+'-'+site+'-'+n];
+  if(a&&!storedPlacement(a))count++;
+ }
+ return count;
+}
 export const populationLimit=s=>s.layout?.version===2?Math.min(CITY_CAPS.cells,96+Math.max(0,Object.keys(s.layout.items).filter(id=>id.startsWith('house-')).length-11)*4):96;
 export const shipmentLimit=s=>s.layout?.version===2?CITY_CAPS.shipments:48;
 export const pathogenLimit=s=>s.layout?.version===2?CITY_CAPS.enemies:32;

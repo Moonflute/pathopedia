@@ -1,7 +1,7 @@
 import {tickResidents,validateResidents,orderResidentGrowth} from './city-residents.mjs';
 import {orderOrganWork,workAtOrgan,validateOrganWork} from './city-organ-work.mjs';
 import {CITY_CAPS,populationLimit,shipmentLimit,travelScale} from './city-world.mjs';
-import {cityDistricts,cityDistrict,cityRoute,intakeRoute,localPoint,createTileLayout,migrateTileLayout,applyTileLayout,validateTileLayout,compileLayout,walkingRoute,roadPoint} from './city-tile-layout.mjs';
+import {cityDistricts,cityDistrict,nearestDistrict,cityRoute,intakeRoute,localPoint,createTileLayout,migrateTileLayout,applyTileLayout,validateTileLayout,compileLayout,walkingRoute,roadPoint} from './city-tile-layout.mjs';
 import {ensureFrontier,frontierCommand,deliverFrontier,frontierDestination,assignFronts,spawnAtFront,tickFrontierEnemy,tickFrontier,frontierCell,receiveAntigen,completeInvestment,frontDepot,validateFrontier} from './city-frontier.mjs';
 import {supportCount,WALLS,TISSUES} from './city-frontier-data.mjs';
 import {groundCoordinate,groundPoint,SITES} from './city-three-layout.mjs';
@@ -56,7 +56,7 @@ const movementLayouts=new WeakMap(),navigatedPaths=new WeakMap(),movementVessels
 function route(c,points){c.path=points.map(p=>({...p}));c.step=0;c.travelMode=null;delete c.roadPathVersion;}
 function move(c,speed,dt){
   const layout=movementLayouts.get(c);
-  if(layout&&navigatedPaths.get(c)!==c.path){const vessel=movementVessels.get(c);if(!c.travelMode){c.path=vessel?vascularWalkingRoute(layout,c,c.path.slice(c.step).at(-1),compileThemeLayout(layout,vessel).vascular):walkingRoute(layout,c,c.path.slice(c.step));c.step=0;c.roadPathVersion=vessel?2:1;if(vessel)c.vascularRevision=VASCULAR_REVISION;}navigatedPaths.set(c,c.path);}
+  if(layout&&navigatedPaths.get(c)!==c.path){const vessel=movementVessels.get(c);if(!c.travelMode){c.path=vessel?vascularWalkingRoute(layout,c,c.step<c.path.length?c.path.at(-1):undefined,compileThemeLayout(layout,vessel).vascular):walkingRoute(layout,c,c.path.slice(c.step));c.step=0;c.roadPathVersion=vessel?2:1;if(vessel)c.vascularRevision=VASCULAR_REVISION;}navigatedPaths.set(c,c.path);}
   // The outer circuit is much longer than the former radial map. Transit speed
   // compensates for that drawing scale; loading and local work retain timing.
   let budget=speed*dt*(movementVessels.get(c)&&!c.dock?2.4:1);
@@ -226,7 +226,7 @@ export function releaseCityCell(s){
 }
 export function pilotCellAction(s,action,id,dt){
  const c=pilotedCell(s);if(!c||!s.cells.includes(c)||c.lost||s.status!=='running')return {ok:false,text:'세포 조종 종료'};
- const p=groundPoint(c),near=cityDistricts(s).reduce((a,b)=>dist(c,a)<dist(c,b)?a:b),inventory=pilotInventory(s),pose=pilotPose(s);
+ const p=groundPoint(c),near=nearestDistrict(s,c),inventory=pilotInventory(s),pose=pilotPose(s);
  if(action==='tractor-pull'){const pulled=pilotPull(s,c,id,dt);return pulled.ok&&pulled.collect?pilotWork(s,c,'tractor',id,frontierAPI):{...pulled,pulling:pulled.ok};}
  if(['attack','charge'].includes(action)&&inventory.tool==='engulf'){
   const def=pilotTool('engulf'),world=pilotWorld(s.layout,pose.theme),from={...p,y:pose.eye},direction={x:Math.sin(pose.yaw||0)*Math.cos(pose.pitch||0),y:Math.sin(pose.pitch||0),z:-Math.cos(pose.yaw||0)*Math.cos(pose.pitch||0)};
@@ -250,7 +250,7 @@ export function pilotCellAction(s,action,id,dt){
 }
 function station(s,c,id,tag,dx,dy,dt,speed=58){
   if(c.assignment!==tag){
-    const from=cityDistricts(s).reduce((a,b)=>dist(c,a)<dist(c,b)?a:b),p=point(s,id);
+    const from=nearestDistrict(s,c),p=point(s,id);
     const stand={x:p.x+dx,y:p.y+dy};c.target=id;c.assignment=tag;route(c,[point(s,from.id),...vascular(s,from.id,id),s.layout?groundCoordinate(roadPoint(s.layout,groundPoint(stand))):stand]);
   }
   return move(c,speed,dt);
@@ -329,7 +329,7 @@ function updateCell(s,c,dt,speed,data){
       if(c.buildSite&&!s.districts[c.buildSite]?.building){c.buildSite=null;c.path=[];c.assignment=null;c.activity=null;}
       if(!c.buildSite){
         const site=cityDistricts(s).filter(d=>s.districts[d.id].building&&ruleReady(s,'construction',d.id)&&ruleTarget(s,'construction',d.id)&&!s.cells.some(other=>other!==c&&other.buildSite===d.id)).sort((a,b)=>dist(c,a)-dist(c,b))[0];
-        if(site){releaseWorkplace(c);const from=cityDistricts(s).reduce((a,b)=>dist(c,a)<dist(c,b)?a:b);c.buildSite=site.id;c.target=site.id;c.assignment=null;route(c,[point(s,from.id),...vascular(s,from.id,site.id),{x:site.x+25,y:site.y+38}]);}
+        if(site){releaseWorkplace(c);const from=nearestDistrict(s,c);c.buildSite=site.id;c.target=site.id;c.assignment=null;route(c,[point(s,from.id),...vascular(s,from.id,site.id),{x:site.x+25,y:site.y+38}]);}
       }
       if(c.buildSite){
         if(!ruleReady(s,'construction',c.buildSite)||!ruleTarget(s,'construction',c.buildSite)){c.task='시설 건설 대기';c.waitReason='시설 건설 규칙 조건 미충족';c.activity=null;releaseWorkplace(c);c.buildSite=null;c.path=[];c.assignment=null;return;}
@@ -356,12 +356,12 @@ function updateCell(s,c,dt,speed,data){
   }
   if(c.kind==='macrophage'&&s.debris.length&&(s.policy==='repair'||!s.enemies.some(e=>!e.dead&&dist(e,c)<80))){
     if(s.specialists&&activeActivity(c,s.time)?.kind==='collect')return;
-    const debris=s.debris.reduce((a,b)=>dist(a,c)<dist(b,c)?a:b);c.task=debris.cellKind?'사멸 세포 수거':'잔해 청소';const site=cityDistricts(s).reduce((a,b)=>dist(a,debris)<dist(b,debris)?a:b).id;
+    const debris=s.debris.reduce((a,b)=>dist(a,c)<dist(b,c)?a:b);c.task=debris.cellKind?'사멸 세포 수거':'잔해 청소';const site=nearestDistrict(s,debris).id;
     if(moveToInflammation(s,c,{...debris,site},'cleanup:'+debris.id,dt,frontierAPI,60*travelScale(s))){cleanLocalDebris(s,debris);s.debris=s.debris.filter(e=>e.id!==debris.id);if(s.specialists)c.debrisCargo=(c.debrisCargo||0)+1;else{s.waste=clamp(s.waste-1.4);s.inflammation=clamp(s.inflammation-1.8);}c.cooldown=.8;if(s.specialists)beginActivity(s,c,'collect',.7,debris);}return;
   }
   const assigned=combatDestination(s,c),hold=s.biology?.order.mode==='hold';
   if(assigned?.id)c.target=assigned.id;
-  const combat=cityRule(s,c.kind),here=cityDistricts(s).reduce((a,b)=>dist(c,a)<dist(c,b)?a:b);
+  const combat=cityRule(s,c.kind),here=nearestDistrict(s,c);
   if(!ruleReady(s,c.kind,here.id)){c.task='전투 대기';c.waitReason=combat.enabled?'규칙의 최소 산소 미달':'전투 규칙 꺼짐';wander(s,c,dt);return;}
   const team=sandboxOrder(s,c);if(team)c.target=team.site;
   const target=coordinatedTarget(s,c,e=>!e.dead&&e.compartment!=='lumen'&&(!s.biology||!e.front||e.entered)&&ruleEnemy(s,c.kind,e),assigned,hold);
@@ -370,7 +370,7 @@ function updateCell(s,c,dt,speed,data){
     if(s.physiology&&!moveToInflammation(s,c,target,'combat:'+target.id,dt,frontierAPI,(c.kind==='neutrophil'?82:56)*travelScale(s)))return;
     if(dist(c,target)>range){route(c,[target]);move(c,c.kind==='neutrophil'?82:56,dt);}
     else if(c.cooldown===0){
-      const near=cityDistricts(s).reduce((a,b)=>dist(c,a)<dist(c,b)?a:b),d=s.districts[near.id];
+      const near=nearestDistrict(s,c),d=s.districts[near.id];
       const depot=frontDepot(s,c),supply=clamp(d.oxygen/45,.3,1)*((depot?depot.food:d.food)>0?1:.5),base=combat.params.damage*(s.policy==='defense'?1.3:1)*supply*(d.supportUntil>s.time?1.15:1);
       const support=s.biology&&target.entered?1+antibodySupport(s,target.recordId,near.id)*.85+(target.c3b||0)*.8:1;
       const capsule=s.biology?1-(pathogenDef(target.recordId)?.capsule||0)*(1-antibodySupport(s,target.recordId,near.id)):1;
@@ -478,20 +478,29 @@ function wander(s,c,dt){
   if(!c.path.length||c.step>=c.path.length){const d=destination,phase=s.time*.19+c.id*2.4,p={x:d.x+Math.cos(phase)*95,y:d.y+Math.sin(phase)*60+25};route(c,[s.layout?groundCoordinate(roadPoint(s.layout,groundPoint(p))):p]);}
   move(c,35,dt);
 }
+// Rebind saved paths once after loading, a layout edit or a transport switch.
+// The three actor lists already identify cargo, so no per-actor shipment scan.
+function bindMovement(actor,layout,vessel,previousTransport,transport){
+ const previous=movementVessels.get(actor);
+ const outdated=actor.roadPathVersion===2&&(!vessel||actor.vascularRevision!==VASCULAR_REVISION);
+ if(previous===vessel&&!outdated&&movementLayouts.get(actor)===layout)return;
+ const restored=actor.roadPathVersion===2&&previousTransport===transport?transport:false;
+ if(previous===undefined&&restored===vessel&&actor.roadPathVersion&&!outdated)navigatedPaths.set(actor,actor.path);
+ if(((previous??restored)!==vessel||outdated)&&actor.path){
+  // Rejoin from the current position without restarting jobs or cargo.
+  actor.path=actor.step<actor.path.length?[actor.path.at(-1)]:[];
+  actor.step=0;navigatedPaths.delete(actor);
+ }
+ movementLayouts.set(actor,layout);movementVessels.set(actor,vessel);
+}
 export function tickCity(s,dt,data,canalTransport=false){
   const transport=canalTransport===true?'2':canalTransport==='1'||canalTransport==='2'?canalTransport:false;
   const previousTransport=s.transportTheme;
   if(s.specialists){ensureHostResponse(s);ensureHomeostasis(s);s.transportTheme=transport||s.transportTheme||'2';}
-  if(s.layout)for(const actor of [...s.cells,...s.shipments,...s.enemies]){
-    const vessel=transport&&(actor.kind==='rbc'||s.shipments.includes(actor)&&actor.kind!=='raw')?transport:false;
-    const restoredVessel=actor.roadPathVersion===2&&previousTransport===transport?transport:false;
-    if(!movementVessels.has(actor)&&restoredVessel===vessel&&actor.roadPathVersion&&(actor.roadPathVersion!==2||actor.vascularRevision===VASCULAR_REVISION))navigatedPaths.set(actor,actor.path);
-    if((movementVessels.get(actor)??restoredVessel)!==vessel||actor.roadPathVersion===2&&(!vessel||actor.vascularRevision!==VASCULAR_REVISION)){
-      // Rejoin the selected network from the current position, without resetting
-      // a job, transfer animation, cargo, or the saved city itself.
-      if(actor.path){actor.path=actor.step<actor.path.length?[actor.path.at(-1)]:[];actor.step=0;navigatedPaths.delete(actor);}
-    }
-    movementLayouts.set(actor,s.layout);movementVessels.set(actor,vessel);
+  if(s.layout){
+    for(const c of s.cells)bindMovement(c,s.layout,c.kind==='rbc'?transport:false,previousTransport,transport);
+    for(const sh of s.shipments)bindMovement(sh,s.layout,sh.kind==='raw'?false:transport,previousTransport,transport);
+    for(const e of s.enemies)bindMovement(e,s.layout,false,previousTransport,transport);
   }
   if(s.status!=='running'||!Number.isFinite(dt)||dt<=0)return;
   dt=Math.min(dt,.25);s.time+=dt;

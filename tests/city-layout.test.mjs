@@ -8,6 +8,7 @@ import {workStation,beginActivity} from '../src/city-activity.mjs';
 import {TISSUES} from '../src/city-frontier-data.mjs';
 import {groundPoint} from '../src/city-three-layout.mjs';
 import {createVillage} from '../src/city-three-village.mjs';
+import {createEditorOverlay} from '../src/city-three-editor.mjs';
 const data=JSON.parse(fs.readFileSync(new URL('../data/organisms.json',import.meta.url)));
 const advance=(s,n)=>{for(let i=0;i<n*20;i++)tickCity(s,.05,data);};
 const town=()=>{const s=createCity('normal','simulation',{specialists:true});assert.ok(applyTileLayout(s,createTileLayout()).ok);return s;};
@@ -46,8 +47,48 @@ test('in-flight medicine remains a single shipment and arrives after a layout sa
  assert.ok(applyTileLayout(s,next).ok);assert.deepEqual(s.shipments.filter(x=>x.kind==='drug').map(x=>x.id),ids);advance(s,60);assert.equal(s.biology.stats.medicine,18);assert.ok(restoreCity(serializeCity(s)));
 });
 
-test('selected facility remains a bounded baked preview and changing rotation does not allocate meshes',()=>{
- const l=createTileLayout(),v=createVillage({},l,'heart');let count=0;v.root.traverse(x=>{if(x.isMesh)count++;});for(let r=0;r<4;r++)v.movePreview({...l.items.heart,rot:r});let after=0;v.root.traverse(x=>{if(x.isMesh)after++;});assert.equal(after,count);const preview=v.root.children.find(g=>g.userData.layoutId==='heart');assert.ok(preview&&preview.children.length<=4,'selected facility must remain a handful of baked meshes');v.dispose();
+test('picking follows committed tiles, undo, redo and storage, never the drag ghost',()=>{
+ const layout=createTileLayout(),e=createLayoutEditor(layout),overlay=createEditorOverlay();
+ const original=layout.items['house-7'],edge={x:original.col-1,z:original.row};
+ assert.equal(e.sceneLayout(),layout);assert.notEqual(e.draft,layout);
+ assert.equal(overlay.pick(e,edge),'house-7');
+ e.event('select','house-7');e.event('preview',{...original});e.event('drop');
+ assert.equal(e.undo.length,0);
+ e.event('preview',{...original,col:original.col+1});overlay.update(e);
+ assert.equal(overlay.pick(e,edge),'house-7');
+ e.event('drop');assert.notEqual(overlay.pick(e,edge),'house-7');
+ e.event('undo');assert.equal(e.sceneLayout(),layout);assert.equal(overlay.pick(e,edge),'house-7');
+ e.event('redo');e.event('store');assert.equal(overlay.pick(e,{x:original.col,z:original.row}),undefined);
+ e.event('undo');assert.equal(overlay.pick(e,{x:original.col,z:original.row}),'house-7');
+});
+
+test('changing the selected facility shares baked buffers and draws each triangle exactly once',()=>{
+ const l=createTileLayout(),v=createVillage({},l,'heart'),regions=[];
+ v.root.traverse(m=>{if(m.name==='town-region')regions.push(m);});
+ const preview=v.root.children.find(g=>g.userData.layoutId==='heart');
+ const parts=preview.children.slice();
+ for(let rot=0;rot<4;rot++)v.movePreview({...l.items.heart,rot});
+ assert.deepEqual(preview.children,parts);
+ for(const id of ['lung','house-7','workshop','heart']){
+  v.selectPreview(id);v.root.updateMatrixWorld(true);
+  assert.equal(preview.userData.layoutId,id);
+  assert.ok(preview.children.length>0&&preview.children.length<=4);
+  for(const part of preview.children){
+   const region=regions.find(m=>m.geometry.attributes.position===part.geometry.attributes.position);
+   assert.ok(region);
+   const ranges=[...region.geometry.groups,part.geometry.drawRange].sort((a,b)=>a.start-b.start);
+   let end=0;
+   for(const r of ranges){assert.equal(r.start,end);end+=r.count;}
+   assert.equal(end,region.geometry.attributes.position.count);
+   assert.ok(part.matrixWorld.elements.every((v,i)=>Math.abs(v-(i%5===0?1:0))<1e-6));
+  }
+  v.movePreview({...l.items[id],col:l.items[id].col+2});v.root.updateMatrixWorld(true);
+  assert.ok(Math.abs(preview.children[0].matrixWorld.elements[12]-2)<1e-6);
+ }
+ v.selectPreview(null);
+ assert.equal(preview.children.length,0);
+ assert.ok(regions.every(m=>!Array.isArray(m.material)&&m.geometry.groups.length===0));
+ v.dispose();
 });
 
 test('temporary storage frees space but cannot overwrite a live layout until every facility is replaced',()=>{

@@ -4,7 +4,7 @@ import {SITES,COTTAGES,RIVER_PATH,groundPoint,groundCoordinate,workStationPoints
 import {PERIMETER,WORKSHOP,FRONTS,TISSUES,WALLS,SKIN_TISSUES} from './city-frontier-data.mjs';
 import {vascularRoute,FOOD_ROAD} from './city-map.mjs';
 import {TOWN_PLAN,TOWN_HOUSES,GROWTH_OFFSETS} from './city-town-plan.mjs';
-import {gridPath,streetNetwork,roadNavigator} from './city-grid-path.mjs';
+import {gridClearance,gridPath,streetNetwork,roadNavigator} from './city-grid-path.mjs';
 import {insideCity} from './city-boundary.mjs';
 import {homeSites,homeFootprint} from './city-homeostasis-data.mjs';
 import {ensureHomeostasis} from './city-homeostasis.mjs';
@@ -49,28 +49,58 @@ export function siteAt(layout,id){const d=SITES[id];if(!d)return null;const p=tr
 export function occupiedTiles(id,a){const d=placeable(id),out=[];if(!d||!a)return out;const [x0,z0,x1,z1]=d.bounds;for(let x=x0;x<x1;x++)for(let z=z0;z<z1;z++){const p=rotateOffset({x,z},a.rot);out.push({col:a.col+p.x,row:a.row+p.z});}return out;}
 export function riverX(z){for(let i=1;i<RIVER_PATH.length;i++){const a=RIVER_PATH[i-1],b=RIVER_PATH[i];if(z<=b[1])return a[0]+(b[0]-a[0])*(z-a[1])/(b[1]-a[1]);}return RIVER_PATH.at(-1)[0];}
 function inside(x,z){let yes=false;for(let i=0,j=PERIMETER.length-1;i<PERIMETER.length;j=i++){const a=PERIMETER[i],b=PERIMETER[j];if((a[1]>z)!==(b[1]>z)&&x<(b[0]-a[0])*(z-a[1])/(b[1]-a[1])+a[0])yes=!yes;}return yes;}
+// The boundary, river and gate are fixed. Two permission bits cover ordinary
+// tiles and the kidney's smaller river setback, independent of player layouts.
+const tileWidth=CITY_BOUNDS.right-CITY_BOUNDS.left+1;
+const terrain=new Uint8Array(tileWidth*(CITY_BOUNDS.bottom-CITY_BOUNDS.top+1));
+function terrainMask(col,row){
+ if(col>riverX(row)-.2)return 0;
+ if(col>=CITY_ENTRIES.airway.gate.x-2&&col<=CITY_ENTRIES.airway.gate.x+2&&row<=CITY_ENTRIES.airway.gate.z)return 0;
+ if(!inside(col-.55,row-.55)||!inside(col+.55,row+.55)||!inside(col-.55,row+.55)||!inside(col+.55,row-.55))return 0;
+ return col>riverX(row)-2.1?1:3;
+}
 export function tileAllowed(col,row,kind='road'){
- if(!inside(col-.55,row-.55)||!inside(col+.55,row+.55)||!inside(col-.55,row+.55)||!inside(col+.55,row-.55))return false;
- if(col>riverX(row)-(kind==='kidney'?.2:2.1))return false;
- if(col>=CITY_ENTRIES.airway.gate.x-2&&col<=CITY_ENTRIES.airway.gate.x+2&&row<=CITY_ENTRIES.airway.gate.z)return false;
- return true;
+ const bit=kind==='kidney'?1:2;
+ if(!Number.isInteger(col)||!Number.isInteger(row)||col<CITY_BOUNDS.left||col>CITY_BOUNDS.right||row<CITY_BOUNDS.top||row>CITY_BOUNDS.bottom)return !!(terrainMask(col,row)&bit);
+ const i=(row-CITY_BOUNDS.top)*tileWidth+col-CITY_BOUNDS.left;
+ if(!terrain[i])terrain[i]=4|terrainMask(col,row);
+ return !!(terrain[i]&bit);
 }
-export function placementCheck(layout,id,a){
- if(!placeable(id)||!a||![a.col,a.row,a.rot].every(Number.isInteger)||a.rot<0||a.rot>3||a.col<CITY_BOUNDS.left||a.col>CITY_BOUNDS.right||a.row<CITY_BOUNDS.top||a.row>CITY_BOUNDS.bottom)return {ok:false,reason:'잘못된 배치'};
- const cells=occupiedTiles(id,a),other=new Set();for(const [key,p] of Object.entries(layout.items))if(key!==id)for(const c of occupiedTiles(key,p))other.add(c.col+','+c.row);
- if(cells.some(c=>!tileAllowed(c.col,c.row,id)))return {ok:false,reason:'성벽·수로·입구와 겹침'};
- const q=rotateOffset({x:placeable(id).port[0],z:placeable(id).port[1]},a.rot),exit={col:a.col+q.x,row:a.row+q.z};
- if(!tileAllowed(exit.col,exit.row)||other.has(key(exit)))return {ok:false,reason:'출입구 공간 부족'};
- for(const [otherId,p] of Object.entries(layout.items))if(otherId!==id&&placeable(otherId)){const port=rotateOffset({x:placeable(otherId).port[0],z:placeable(otherId).port[1]},p.rot);if(cells.some(c=>c.col===p.col+port.x&&c.row===p.row+port.z))return {ok:false,reason:'다른 출입구를 막음'};}
- if(cells.some(c=>other.has(c.col+','+c.row)))return {ok:false,reason:'다른 시설과 겹침'};
- return {ok:true,reason:'배치 가능'};
+const key=p=>p.col+','+p.row;
+function exitTile(id,a){
+ const [x,z]=placeable(id).port,q=rotateOffset({x,z},a.rot);
+ return {col:a.col+q.x,row:a.row+q.z};
 }
-function findPlacement(layout,d,start=d.origin,accept=()=>true){
+// One snapshot per edit draft or validation pass. Public callers can still
+// change a layout in place between calls to placementCheck.
+export function createPlacementIndex(layout){
+ const tiles=new Map(),exits=new Map();
+ // A shared exit (or overlapping items in an invalid save) blocks either owner.
+ function reserve(map,p,id){const k=key(p);map.set(k,map.has(k)?null:id);}
+ function blocked(map,p,id){const owner=map.get(key(p));return owner!==undefined&&owner!==id;}
+ for(const [id,a] of Object.entries(layout.items)){
+  if(!a||!placeable(id))continue;
+  for(const tile of occupiedTiles(id,a))reserve(tiles,tile,id);
+  reserve(exits,exitTile(id,a),id);
+ }
+ function check(id,a){
+  if(!placeable(id)||!a||![a.col,a.row,a.rot].every(Number.isInteger)||a.rot<0||a.rot>3||a.col<CITY_BOUNDS.left||a.col>CITY_BOUNDS.right||a.row<CITY_BOUNDS.top||a.row>CITY_BOUNDS.bottom)return {ok:false,reason:'잘못된 배치'};
+  const cells=occupiedTiles(id,a),exit=exitTile(id,a);
+  if(cells.some(c=>!tileAllowed(c.col,c.row,id)))return {ok:false,reason:'성벽·수로·입구와 겹침'};
+  if(!tileAllowed(exit.col,exit.row)||blocked(tiles,exit,id))return {ok:false,reason:'출입구 공간 부족'};
+  if(cells.some(c=>blocked(exits,c,id)))return {ok:false,reason:'다른 출입구를 막음'};
+  if(cells.some(c=>blocked(tiles,c,id)))return {ok:false,reason:'다른 시설과 겹침'};
+  return {ok:true,reason:'배치 가능'};
+ }
+ return {check,pick:p=>tiles.get(key(SQUARE_GRID.fromWorld(p)))};
+}
+export function placementCheck(layout,id,a){return createPlacementIndex(layout).check(id,a);}
+function findPlacement(layout,d,start=d.origin,accept=()=>true,index=createPlacementIndex(layout)){
  const base={...SQUARE_GRID.fromWorld(start),rot:start.rot||0};
  for(let radius=0;radius<=48;radius++)for(let dz=-radius;dz<=radius;dz++)for(let dx=-radius;dx<=radius;dx++){
   if(Math.max(Math.abs(dx),Math.abs(dz))!==radius)continue;
   const a={col:base.col+dx,row:base.row+dz,rot:base.rot};
-  if(placementCheck(layout,d.id,a).ok&&accept(a))return a;
+  if(index.check(d.id,a).ok&&accept(a))return a;
  }
  return null;
 }
@@ -109,22 +139,25 @@ export function addLayoutBuilding(layout,kind,site='heart'){
  const centre=layout.items[site],offsets=GROWTH_OFFSETS[kind]||[[7,5]];
  const starts=centre?offsets.map(([x,z])=>{const p=rotateOffset({x,z},centre.rot);return {x:centre.col+p.x,z:centre.row+p.z,rot:centre.rot};}):[d.origin];
  // Prefer complete small courts near the selected district before the general search.
- const connected=a=>compileLayout({...layout,items:{...layout.items,[d.id]:a}}).valid;
- let a=starts.map(p=>({...SQUARE_GRID.fromWorld(p),rot:p.rot||0})).find(p=>placementCheck(layout,d.id,p).ok&&connected(p));
- if(!a)a=findPlacement(layout,d,starts[0],connected);
+ const index=createPlacementIndex(layout);
+ let next;
+ const connected=a=>{
+  next=cloneLayout(layout);next.items[d.id]=a;
+  return compileLayout(next).valid;
+ };
+ let a=starts.map(p=>({...SQUARE_GRID.fromWorld(p),rot:p.rot||0})).find(p=>index.check(d.id,p).ok&&connected(p));
+ if(!a)a=findPlacement(layout,d,starts[0],connected,index);
  if(!a)return {ok:false,text:'배치 공간이 부족합니다.'};
- const next=cloneLayout(layout);next.items[d.id]=a;
- if(!compileLayout(next).valid)return {ok:false,text:'도로 공간을 확보해 주세요.'};
  return {ok:true,layout:next,id:d.id};
 }
 export function validateTileLayout(l){
  if(!l||![1,2].includes(l.version)||l.grid!=='square'||!Number.isInteger(l.revision)||l.revision<0||l.revision>1e7||!l.items||Array.isArray(l.items))return false;
  const ids=Object.keys(l.items);
  if(ids.length>definitions.size||PLACEABLES.some(d=>!l.items[d.id])||ids.some(id=>!placeable(id))||l.version===1&&ids.length!==PLACEABLES.length)return false;
- return ids.every(id=>placementCheck(l,id,l.items[id]).ok);
+ const index=createPlacementIndex(l);
+ return ids.every(id=>index.check(id,l.items[id]).ok);
 }
 const compiled=new WeakMap();
-const key=p=>p.col+','+p.row;
 function simplify(points){return points.filter((p,i)=>{if(!i||i===points.length-1)return true;const a=points[i-1],b=points[i+1];return (p.x-a.x)*(b.z-p.z)!==(p.z-a.z)*(b.x-p.x);});}
 export function compileLayout(layout){
  if(compiled.has(layout))return compiled.get(layout);
@@ -132,9 +165,10 @@ export function compileLayout(layout){
  for(const o of homeSites(layout)){const f=homeFootprint(o);for(let x=Math.ceil(f.left);x<=Math.floor(f.right);x++)for(let z=Math.ceil(f.top);z<=Math.floor(f.bottom);z++)occupied.set(x+','+z,'home:'+o.id);}
  for(const t of skinTissuesAt(layout).values())for(let x=Math.round(t.x)-1;x<=Math.round(t.x)+1;x++)for(let z=Math.round(t.z)-1;z<=Math.round(t.z)+1;z++)occupied.set(x+','+z,'skin-tissue-'+t.id);
  const connections=[],roadCells=new Map();
- const port=id=>{const a=layout.items[id],q=rotateOffset({x:placeable(id).port[0],z:placeable(id).port[1]},a.rot);return {x:a.col+q.x,z:a.row+q.z};};
+ const port=id=>{const {col:x,row:z}=exitTile(id,layout.items[id]);return {x,z};};
  const centre=id=>({x:layout.items[id].col,z:layout.items[id].row});
- const walkable=p=>insideCity(p.col,p.row,1.05)&&!occupied.has(key(p));
+ const open=gridClearance((col,row)=>insideCity(col,row,1.05)&&!occupied.has(col+','+row));
+ const walkable=p=>open(p.col,p.row);
  // A modest discount joins existing streets without creating long detours.
  const pathCache=new Map();
  const path=(a,b,reuse=false)=>{const start=SQUARE_GRID.fromWorld(a),end=SQUARE_GRID.fromWorld(b),k=key(start)+'>'+key(end)+':'+reuse;
@@ -210,6 +244,15 @@ export function walkingRoute(layout,from,points){
 }
 export const cityDistricts=s=>s?.layout?compileLayout(s.layout).districts:DISTRICTS;
 export const cityDistrict=(s,id)=>cityDistricts(s).find(d=>d.id===id);
+export function nearestDistrict(s,p){
+ let nearest,range=Infinity;
+ for(const d of cityDistricts(s)){
+  const distance=Math.hypot(p.x-d.x,p.y-d.y);
+  // Match the original reduction: the later district wins exact ties.
+  if(distance<=range){nearest=d;range=distance;}
+ }
+ return nearest;
+}
 export const localPoint=(s,id,p)=>groundCoordinate(transformPoint(s?.layout,id,p));
 export function cityRoute(s,from,to){
  if(!s?.layout)return vascularRoute(from,to);if(from===to){const d=cityDistrict(s,to);return [{x:d.x,y:d.y}];}

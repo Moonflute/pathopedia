@@ -1,6 +1,6 @@
 import {CELL_JOBS,cellCap} from './city-data.mjs';
 import {populationLimit,travelScale} from './city-world.mjs';
-import {cityDistricts,cityDistrict,localPoint,roadPoint,walkablePoint} from './city-tile-layout.mjs';
+import {cityDistricts,cityDistrict,nearestDistrict,localPoint,roadPoint,walkablePoint} from './city-tile-layout.mjs';
 import {SITES,groundPoint,groundCoordinate,lymphocyteBay} from './city-three-layout.mjs';
 import {pathogenDef} from './city-pathogens.mjs';
 import {beginActivity,activityProgress,activeActivity} from './city-activity.mjs';
@@ -21,7 +21,7 @@ export const IMMUNE_ROSTER=Object.freeze({eosinophil:5,basophil:3,monocyte:8,mas
 const dedicated=new Set(['eosinophil','basophil','monocyte','mast','nk','bcell','helperT','cd8','treg','dendritic','plasma']);
 const clamp=(n,max=100)=>Math.max(0,Math.min(max,n)),distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const at=(s,id)=>{const d=cityDistrict(s,id);return {x:d.x,y:d.y};};
-const nearest=(s,p)=>cityDistricts(s).reduce((a,b)=>distance(a,p)<distance(b,p)?a:b).id;
+const nearest=(s,p)=>nearestDistrict(s,p).id;
 const emptySignals=()=>Object.fromEntries(Object.keys(IMMUNE_SIGNALS).map(id=>[id,0]));
 export const immuneAntigen=id=>Object.values(IMMUNE_CHALLENGES).find(c=>c.id===id)|| (pathogenDef(id)?{id,name:pathogenDef(id).name,type:'bacteria'}:null);
 const type2=id=>['helminth','allergen'].includes(immuneAntigen(id)?.type);

@@ -4,30 +4,49 @@ import {Capsule} from './vendor/three/Capsule.js';
 
 // Three.js r180 / MIT: collide with rendered surfaces, not placement reservations.
 // Pavement and tiny fittings are stepped over; moving workers are never walls.
-export function createPilotSurface(root,filter=()=>true){
+export function createPilotSurface(root,filter=()=>true,addRoofs=null){
  root.updateMatrixWorld(true);
  const tree=new Octree();tree.maxLevel=6;tree.trianglesPerLeaf=24;
  const interiors=new Map(),matrix=new Matrix4(),instance=new Matrix4(),box=new Box3();let triangles=0;
- root.traverse(mesh=>{
+ const size=new Vector3();
+ function collect(mesh){
   if(!mesh.isMesh||!filter(mesh))return;for(let p=mesh;p;p=p.parent)if(!p.visible)return;
   const g=mesh.geometry,position=g.getAttribute('position');if(!position)return;
   if(!g.boundingBox)g.computeBoundingBox();
   for(let n=0;n<(mesh.isInstancedMesh?mesh.count:1);n++){
    matrix.copy(mesh.matrixWorld);if(mesh.isInstancedMesh){mesh.getMatrixAt(n,instance);matrix.multiply(instance);}
    box.copy(g.boundingBox).applyMatrix4(matrix);
-   const size=box.getSize(new Vector3());
+   box.getSize(size);
    if(box.max.y<.27||Math.min(size.x,size.z)<.065||Math.max(size.x,size.z)>18)continue;
    // Keep closed low solids out of spawn points, including their hollow interiors.
    if(box.min.y<.5&&size.y>.22){const b=box.clone();for(let x=Math.floor((b.min.x-.14)/2);x<=Math.floor((b.max.x+.14)/2);x++)for(let z=Math.floor((b.min.z-.14)/2);z<=Math.floor((b.max.z+.14)/2);z++){const key=x+','+z;if(!interiors.has(key))interiors.set(key,[]);interiors.get(key).push(b);}}
    const count=g.index?.count??position.count;
    for(let i=0;i<count;i+=3){
-    const points=[0,1,2].map(j=>new Vector3().fromBufferAttribute(position,g.index?g.index.getX(i+j):i+j).applyMatrix4(matrix));
-    if(Math.max(...points.map(p=>p.y))<.27)continue;
-    const triangle=new Triangle(...points);if(triangle.getArea()<.00001)continue;
+    const triangle=new Triangle();
+    triangle.a.fromBufferAttribute(position,g.index?g.index.getX(i):i).applyMatrix4(matrix);
+    triangle.b.fromBufferAttribute(position,g.index?g.index.getX(i+1):i+1).applyMatrix4(matrix);
+    triangle.c.fromBufferAttribute(position,g.index?g.index.getX(i+2):i+2).applyMatrix4(matrix);
+    if(Math.max(triangle.a.y,triangle.b.y,triangle.c.y)<.27||triangle.getArea()<.00001)continue;
     tree.addTriangle(triangle);triangles++;
    }
   }
- });
+ }
+ root.traverse(collect);
+ if(addRoofs){
+  // The six roof pads only need a vertical height sample. Trace the exact
+  // eligible triangles before subdividing, then include the pads in one tree.
+  const down=new Ray(new Vector3(),new Vector3(0,-1,0)),hit=new Vector3();
+  const roofs=addRoofs((x,z)=>{
+   down.origin.set(x,13,z);
+   let height=0;
+   for(const {a,b,c} of tree.triangles){
+    if(x<Math.min(a.x,b.x,c.x)||x>Math.max(a.x,b.x,c.x)||z<Math.min(a.z,b.z,c.z)||z>Math.max(a.z,b.z,c.z))continue;
+    if(down.intersectTriangle(a,b,c,true,hit))height=Math.max(height,13-hit.sub(down.origin).length());
+   }
+   return height;
+  });
+  roofs.updateMatrixWorld(true);roofs.traverse(collect);
+ }
  if(triangles)tree.build();
  const capsule=new Capsule(),normal=new Vector3(),ray=new Ray(),direction=new Vector3();
  function body(p,height=.62,radius=.17){capsule.radius=radius;capsule.start.set(p.x,(p.y||0)+.13+radius,p.z);capsule.end.set(p.x,(p.y||0)+Math.max(.13+radius,height-radius),p.z);return capsule;}

@@ -242,7 +242,13 @@ function prepareSupply(s,c,dt,api){
  sh.prepared=true;c.logisticsJob=null;c.activity=null;c.path=[];c.step=0;releaseWorkplace(c);return true;
 }
 function repairTissue(s,c,dt,api){
- const f=s.frontier;if(c.tissueJob==null){const index=f.tissues.findIndex((t,i)=>tissuePresent(s,TISSUES[i])&&t.hp<88&&!s.cells.some(a=>a.tissueJob===i));if(index<0||s.resources.materials<3)return false;s.resources.materials-=3;c.tissueJob=index;releaseWorkplace(c);api.route(c,[tissueAt(s,TISSUES[index]).point]);}
+ const f=s.frontier;
+ if(c.tissueJob==null){
+  if(s.resources.materials<3)return false;
+  const index=f.tissues.findIndex((t,i)=>t.hp<88&&tissuePresent(s,TISSUES[i])&&!s.cells.some(a=>a.tissueJob===i));
+  if(index<0)return false;
+  s.resources.materials-=3;c.tissueJob=index;releaseWorkplace(c);api.route(c,[tissueAt(s,TISSUES[index]).point]);
+ }
  const index=c.tissueJob,t=f.tissues[index];c.target=TISSUES[index].district;c.task='조직 블록 복구';c.nextTask='조직 안정화';
  if(!api.move(c,56*travelScale(s),dt))return true;
  if(!activeActivity(c,s.time))beginActivity(s,c,'repair',.95,tissueAt(s,TISSUES[index]).point,c.target);

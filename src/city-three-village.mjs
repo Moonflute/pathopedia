@@ -35,7 +35,7 @@ export function createVillage(assets,layout=null,editId=null,newAssets=null,them
  const network=layout?compileLayout(layout):null;
  const roads=plan?plan.vascular.vessels:CITY_ROADS;
  const intake=network?network.entries.gut:INTAKE_ROAD;
- function applyTransform(g,id,a=layout?.items[id]){if(!a)return;g.visible=!storedPlacement(a);const d=placeable(id),q=transformPoint({items:{[id]:a}},id,{x:0,z:0});g.position.set(q.x,0,q.z);g.rotation.y=-a.rot*Math.PI/2;}
+ function applyTransform(g,id,a=layout?.items[id]){if(!a)return;g.visible=!storedPlacement(a);const q=transformPoint({items:{[id]:a}},id,{x:0,z:0});g.position.set(q.x,0,q.z);g.rotation.y=-a.rot*Math.PI/2;}
 
  const materials=new Map();
  const mat=color=>{if(!materials.has(color))materials.set(color,new T.MeshStandardMaterial({color,roughness:STYLE.roughness}));return materials.get(color);};
@@ -245,11 +245,13 @@ export function createVillage(assets,layout=null,editId=null,newAssets=null,them
  const scenery=plan?createThemeScenery({layout,theme,plan,make,box,cylinder,model,newModel,cottage,mat,scope,fixed,moving,ribbon,road}):null;
  const tissueScene=layout?createTissueScene(layout,plan.blocks.tissues,plan.blocks.lung,newAssets,theme):null;if(tissueScene)moving.add(tissueScene.root);
  for(const [id,g] of owners.fixed)applyTransform(g,id);for(const [id,g] of owners.moving)applyTransform(g,id);
- // Selected geometry stays separate during editing, so dragging moves it without rebuilding.
- const preview=owners.fixed.get(editId);if(preview){fixed.remove(preview);root.add(preview);}
- // Merge static geometry, including the imported modular buildings, by material.
- fixed.updateMatrixWorld(true);let pilotSurface=layout&&!editId?createPilotSurface(fixed):null;let tissueSurfaceVersion=-1;
- if(pilotSurface){addPilotLandmarks(fixed,layout,pilotSurface);fixed.updateMatrixWorld(true);pilotSurface=createPilotSurface(fixed);}
+ // Keep the collision mesh exclusive to play mode.
+ let landmarks=null,tissueSurfaceVersion=-1;
+ const pilotSurface=layout&&!editId?createPilotSurface(fixed,undefined,heightAt=>{
+  landmarks=addPilotLandmarks(fixed,layout,heightAt);
+  return landmarks;
+ }):null;
+ if(!pilotSurface)fixed.updateMatrixWorld(true);
  const batches=new Map(),vertexMaterial=new T.MeshStandardMaterial({vertexColors:true,roughness:STYLE.roughness});
  function prepareGeometry(g,original,colored){
   const source=original.vertexColors?g.getAttribute('color'):null;
@@ -263,24 +265,116 @@ export function createVillage(assets,layout=null,editId=null,newAssets=null,them
   }
   g.clearGroups();return g;
  }
+ const sources=new Set(),centre=new T.Vector3();
  fixed.traverse(m=>{
-  if(!m.isMesh||Array.isArray(m.material))return;let ancestor=m;while(ancestor){if(!ancestor.visible)return;ancestor=ancestor.parent;}
+  if(!m.isMesh||Array.isArray(m.material))return;
+  if(!m.userData.kenney&&!m.userData.cityAsset)sources.add(m.geometry);
+  let facility=null,roof=false;
+  for(let parent=m;parent;parent=parent.parent){
+   if(parent===landmarks)roof=true;
+   if(layout&&parent.userData.layoutId)facility=parent;
+   else if(!parent.visible)return;
+  }
   const original=m.material,colored=!original.map&&m!==ground,material=colored?vertexMaterial:original;
-  const g=m.geometry.index?m.geometry.toNonIndexed():m.geometry.clone();g.applyMatrix4(m.matrixWorld);g.computeBoundingBox();const centre=g.boundingBox.getCenter(new T.Vector3()),region=m===ground?'ground':Math.floor(centre.x/16)+','+Math.floor(centre.z/16),key=material.uuid+':'+m.castShadow+':'+region;
-  prepareGeometry(g,original,colored);if(!batches.has(key))batches.set(key,{material,shadow:m.castShadow,geometries:[]});batches.get(key).geometries.push(g);
+  const g=m.geometry.index?m.geometry.toNonIndexed():m.geometry.clone();
+  g.applyMatrix4(m.matrixWorld);
+  // Traversal visits each facility contiguously. Keep its parts in the same
+  // region so each material needs only one movable range per facility.
+  let region;
+  if(roof)region='roofs';
+  else if(facility){
+   const a=layout.items[facility.userData.layoutId];
+   region=facility.visible?Math.floor(a.col/16)+','+Math.floor(a.row/16):'stored';
+  }else{
+   g.computeBoundingBox();g.boundingBox.getCenter(centre);
+   region=m===ground?'ground':Math.floor(centre.x/16)+','+Math.floor(centre.z/16);
+  }
+  const key=material.uuid+':'+m.castShadow+':'+region;
+  let batch=batches.get(key);
+  if(!batch){
+   batch={material,shadow:m.castShadow,geometries:[],ranges:new Map(),count:0,roof};
+   batches.set(key,batch);
+  }
+  prepareGeometry(g,original,colored);
+  if(facility){
+   if(!batch.ranges.has(facility))batch.ranges.set(facility,{start:batch.count,count:0});
+   batch.ranges.get(facility).count+=g.attributes.position.count;
+  }
+  batch.count+=g.attributes.position.count;
+  batch.geometries.push(g);
  });
- root.remove(fixed);const baked=new T.Group();root.add(baked);
- for(const b of batches.values()){const geo=mergeGeometries(b.geometries),mesh=new T.Mesh(geo,b.material);mesh.castShadow=b.shadow;mesh.receiveShadow=true;geo.computeBoundingSphere();mesh.name='town-region';baked.add(mesh);for(const g of b.geometries)g.dispose();}
- // Bake the selected facility in its own local frame: only two small meshes
- // move during a drag, rather than dozens of imported wall pieces and tiles.
- if(preview){const visible=preview.visible;preview.visible=true;preview.updateMatrixWorld(true);const inverse=preview.matrixWorld.clone().invert(),parts=new Map(),discard=new Set();
-  preview.traverse(m=>{if(!m.isMesh||Array.isArray(m.material))return;const original=m.material,colored=!original.map,material=colored?vertexMaterial:original,key=material.uuid+':'+m.castShadow;
-   const g=m.geometry.index?m.geometry.toNonIndexed():m.geometry.clone();g.applyMatrix4(m.matrixWorld).applyMatrix4(inverse);prepareGeometry(g,original,colored);if(!parts.has(key))parts.set(key,{material,shadow:m.castShadow,geometries:[]});parts.get(key).geometries.push(g);if(!m.userData.kenney&&!m.userData.cityAsset)discard.add(m.geometry);
-  });preview.clear();for(const p of parts.values()){const g=mergeGeometries(p.geometries),m=new T.Mesh(g,p.material);m.castShadow=p.shadow;m.receiveShadow=true;preview.add(m);for(const part of p.geometries)part.dispose();}for(const g of discard)g.dispose();preview.visible=visible;
+ const baked=new T.Group(),previews=new Map(),preview=layout?new T.Group():null,roofMeshes=[];
+ root.remove(fixed);root.add(baked);
+ if(preview)root.add(preview);
+ for(const b of batches.values()){
+  const geo=mergeGeometries(b.geometries),mesh=new T.Mesh(geo,b.material);
+  if(b.roof)roofMeshes.push(mesh);
+  mesh.castShadow=b.shadow;mesh.receiveShadow=true;geo.computeBoundingSphere();mesh.name='town-region';
+  baked.add(mesh);
+  for(const g of b.geometries)g.dispose();
+  if(!b.ranges.size)continue;
+  // A preview is just a view of the same GPU attributes. The other buildings
+  // stay batched on either side of its range, including during a drag.
+  const view=new T.BufferGeometry();
+  for(const [name,attr] of Object.entries(geo.attributes))view.setAttribute(name,attr);
+  const part=new T.Mesh(view,b.material);
+  part.castShadow=b.shadow;part.receiveShadow=true;part.frustumCulled=false;
+  part.matrixAutoUpdate=false;
+  for(const [facility,{start,count}] of b.ranges){
+   const id=facility.userData.layoutId;
+   if(!previews.has(id))previews.set(id,[]);
+   previews.get(id).push({mesh,part,start,count,total:b.count,inverse:facility.matrixWorld.clone().invert()});
+   if(!facility.visible)mesh.visible=false;
+  }
  }
- const retainedMaterials=new Set();root.traverse(m=>{if(m.material)retainedMaterials.add(m.material);});for(const m of materials.values())if(!retainedMaterials.has(m))m.dispose();
- const sources=new Set();fixed.traverse(m=>{if(m.isMesh&&!m.userData.kenney&&!m.userData.cityAsset)sources.add(m.geometry);});for(const g of sources)g.dispose();
- return {root,districts,canals:scenery?.canals,outlet:scenery?.outlet,movePreview(a){if(preview)applyTransform(preview,editId,a);const g=owners.moving.get(editId);if(g)applyTransform(g,editId,a);},dispose(){bundleWalls?.dispose();const gs=new Set(),ms=new Set();root.traverse(m=>{if(m.isInstancedMesh)m.dispose();if(m.geometry&&!m.userData.kenney&&!m.userData.cityAsset)gs.add(m.geometry);if(m.material&&!m.userData.kenney&&!m.userData.cityAsset)ms.add(m.material);});for(const g of gs)g.dispose();for(const m of ms)if(!m.map)m.dispose();},update(s,options){
+ for(const g of sources)g.dispose();
+ fixed.clear();owners.fixed.clear();batches.clear();sources.clear();
+ const retainedMaterials=new Set();root.traverse(m=>{if(m.material)for(const mat of [m.material].flat())retainedMaterials.add(mat);});
+ for(const m of materials.values())if(!retainedMaterials.has(m))m.dispose();
+ let selected=null,lastPose=null;
+ function movePreview(a){
+  if(!selected||!a||a===lastPose)return;
+  lastPose=a;
+  const movingGroup=owners.moving.get(selected);
+  applyTransform(preview,selected,a);
+  if(movingGroup)applyTransform(movingGroup,selected,a);
+ }
+ function selectPreview(id){
+  if(!preview||id===selected)return;
+  preview.clear();preview.userData.layoutId=id;
+  for(const roof of roofMeshes)roof.visible=!id;
+  for(const {mesh,part} of previews.get(selected)||[]){
+   mesh.geometry.clearGroups();mesh.material=part.material;
+  }
+  const movingGroup=owners.moving.get(selected);
+  if(movingGroup)applyTransform(movingGroup,selected);
+  selected=id;lastPose=null;
+  for(const {mesh,part,start,count,total,inverse} of previews.get(id)||[]){
+   const geo=mesh.geometry;
+   mesh.material=[part.material];
+   if(start)geo.addGroup(0,start,0);
+   if(start+count<total)geo.addGroup(start+count,total-start-count,0);
+   part.geometry.setDrawRange(start,count);
+   part.matrix.copy(inverse);part.matrixWorldNeedsUpdate=true;
+   preview.add(part);
+  }
+  movePreview(layout?.items[id]);
+ }
+ selectPreview(editId);
+ function dispose(){
+  bundleWalls?.dispose();
+  const gs=new Set(),ms=new Set();
+  for(const ranges of previews.values())for(const {part} of ranges)gs.add(part.geometry);
+  root.traverse(m=>{
+   if(m.isInstancedMesh)m.dispose();
+   if(m.userData.kenney||m.userData.cityAsset)return;
+   if(m.geometry)gs.add(m.geometry);
+   if(m.material)for(const mat of [m.material].flat())ms.add(mat);
+  });
+  for(const g of gs)g.dispose();
+  for(const m of ms)if(!m.map)m.dispose();
+ }
+ return {root,districts,canals:scenery?.canals,outlet:scenery?.outlet,selectPreview,movePreview,dispose,update(s,options){
   moving.visible=true;frontier.root.visible=true;supply.visible=!options.editor&&options.layer==='supply';portsScene.update(s);
   facilities.update(s);frontier.update(s,options);bundleWalls?.update(s,options);scenery?.update(s);tissueScene?.update(s);
   if(pilotSurface&&tissueSurfaceVersion!==(tissueScene?.collisionVersion??0)){tissueSurfaceVersion=tissueScene?.collisionVersion??0;const tissues=tissueScene?createPilotSurface(tissueScene.root,m=>m.name==='tissue-cottages'||m.name.startsWith('tissue-roofs-')):null;pilotWorld(layout,theme).setSurface(combinePilotSurfaces(pilotSurface,tissues));}

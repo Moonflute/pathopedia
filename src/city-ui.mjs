@@ -45,7 +45,12 @@ export function createCityGame(data,options={}){
   let pilotMode='',pilotSpeed=0;
   const markupCache=new WeakMap();
   const sheetLayout=matchMedia('(max-width:619px), (max-width:760px) and (min-height:621px)');
-  const save=()=>{if(!started)return;try{localStorage.setItem(saveKey,serializeCity(run));storageFailed=false;}catch{storageFailed=true;}};
+  let savePending=started,hudPending=false,previewPending=false;
+  const save=()=>{
+    if(!started)return;
+    try{localStorage.setItem(saveKey,serializeCity(run));storageFailed=false;savePending=false;}
+    catch{storageFailed=true;savePending=true;}
+  };
   function render(){
     return `<section class="cc-game${is3d?' cc-three cc-management':''}" aria-label="세포도시 경영 게임" data-panel="${panel}"${is3d?` data-theme="${theme}"`:""}>
       <header class="cc-header"><div class="cc-title"><span class="cc-mark" aria-hidden="true">✣</span><h1>CELL CITY <small>${is3d?'3D VILLAGE':'세포도시'}</small></h1><a class="cc-view-switch" href="#${is3d?'city':'city3d'}">${is3d?'2D ↗':'3D 시범 ↗'}</a></div>
@@ -99,14 +104,26 @@ export function createCityGame(data,options={}){
     const n=counts(run,id),queued=run.recruits.filter(r=>r.kind===id),status=queued.length?`충원 ${queued.length} · ${queued[0].remaining==null?'배송 중':Math.ceil(queued[0].remaining)+'초'}`:run.lifecycle?`게임 수명 ${job.life/60}분 · 교체 ${run.turnover[id]||0}`:job.task,derived=run.immunity&&['plasma','macrophage'].includes(id);
     return `<div class="cc-worker">${button('inspect-kind',job.glyph||(id==='rbc'?'●':id==='dendritic'?'✳':'✦'),`class="cc-worker-icon" style="--cell:${job.color}" data-city-id="${id}" aria-label="${job.name} 위치 표시" aria-pressed="${selectedKind===id}"`)}<div><strong>${job.name} <b>${n}</b></strong><small>${status}</small></div>${card('immune-element',job.card,job.name)}${button('recruit',derived?'분화':'+ '+job.cost,`data-city-id="${id}" aria-label="${derived?(id==='plasma'?'B세포에서 분화':'단핵구에서 분화'):job.name+' 충원 영양 '+job.cost}" ${derived||run.resources.food<job.cost||run.recruits.length>=(run.layout?.version===2?6:3)||n+queued.length>=cellCap(run,id)||is3d&&run.cells.length+run.recruits.length>=populationLimit(run)?'disabled':''}`)}</div>`;
   }).join('')+(pages>1?`<div class="cc-worker-pages">${button('workers-page','←',`data-city-id="-1" aria-label="이전 세포 종류" ${workersPage===0?'disabled':''}`)}<span>${workersPage+1} / ${pages}</span>${button('workers-page','→',`data-city-id="1" aria-label="다음 세포 종류" ${workersPage===pages-1?'disabled':''}`)}</div>`:'');}
-  function updateCamera(camera=renderer?.cameraInfo()){
-    if(!game||!camera)return;
+  function updateCamera(camera){
+    if(is3d||!game)return;
+    camera??=renderer?.cameraInfo();if(!camera)return;
     const label=game.querySelector('[data-city-zoom]'),value=Math.round(camera.scale*100)+'%';
     if(label&&label.textContent!==value)label.textContent=value;
     for(const b of game.querySelectorAll('[data-city-action="zoom"]'))b.disabled=Number(b.dataset.cityId)>0?camera.scale>=camera.max:camera.scale<=camera.min;
   }
+  function updateToast(){
+    if(performance.now()>toastUntil)toast='';
+    const notification=game.querySelector('[data-city-toast]');
+    notification.hidden=!toast;
+    if(toast&&notification.textContent!==toast)notification.textContent=toast;
+  }
+  function updateEditor(){
+    previewPending=false;
+    if(editor)region('[data-city-layout-editor]',layoutEditorMarkup(editor));
+  }
   function update(){
     if(!game)return;
+    hudPending=false;
     game.dataset.panel=panel;game.dataset.start=String(atStart);
     if(is3d){game.dataset.theme=theme;for(const b of game.querySelectorAll('[data-city-action="theme"]'))b.setAttribute('aria-pressed',String(b.dataset.cityId===theme));game.querySelector('[data-city-action="settings"]')?.setAttribute('aria-expanded',String(panel==='city'&&cityPage==='settings'));if(panel||atStart||editor)mapTools=false;game.dataset.mapTools=String(mapTools);game.querySelector('[data-city-action="map-tools"]')?.setAttribute('aria-expanded',String(mapTools));if(speed)resumeSpeed=speed;const pause=game.querySelector('[data-city-action="toggle-pause"]');pause.setAttribute('aria-label',speed?'시뮬레이션 일시정지':'시뮬레이션 재개');region('[data-city-action="toggle-pause"]',icon(speed?'pause':'play'));const rate=game.querySelector('[data-city-action="cycle-speed"]');rate.textContent=resumeSpeed+'×';rate.setAttribute('aria-label','재생 속도 '+resumeSpeed+'배속, 눌러서 변경');}
     game.querySelector('.cc-start').hidden=!atStart;
@@ -119,7 +136,7 @@ export function createCityGame(data,options={}){
     for(const el of game.querySelectorAll('[data-city-page]'))el.hidden=el.dataset.cityPage!==cityPage;
     for(const el of game.querySelectorAll('[data-city-action="panel"]'))el.setAttribute('aria-expanded',String(el.dataset.cityId===panel));
     for(const el of game.querySelectorAll('[data-city-action="city-page"]'))el.setAttribute('aria-pressed',String(el.dataset.cityId===cityPage));
-    if(is3d){game.dataset.editing=String(!!editor);game.dataset.editorCollapsed=String(!!editor?.collapsed);const editPanel=game.querySelector('[data-city-layout-editor]');editPanel.hidden=!editor;if(editor)region('[data-city-layout-editor]',layoutEditorMarkup(editor));}
+    if(is3d){game.dataset.editing=String(!!editor);game.dataset.editorCollapsed=String(!!editor?.collapsed);game.querySelector('[data-city-layout-editor]').hidden=!editor;updateEditor();}
     const set=(sel,value)=>{const e=game.querySelector(sel);if(e&&e.textContent!==String(value))e.textContent=value;};
     set('[data-city-panel-title]',{district:is3d?'기관 현황':'구역 관리',infection:'감염',workers:'세포 현황',armory:is3d?(run.scenario==='simulation'?'면역·감염 실험':'치료·감염 대응'):'방어 장비',city:cityPage==='settings'?'설정':cityPage==='homeostasis'?'항상성':'도시 운영',frontier:'방어·항생제'}[panel]||'도시 관리');
     const stats={health:cityHealth(run),oxygen:cityOxygen(run),food:run.resources.food,materials:run.resources.materials,waste:run.waste};
@@ -167,7 +184,7 @@ export function createCityGame(data,options={}){
     for(const el of game.querySelectorAll('[data-city-action="log-page"]'))el.disabled=Number(el.dataset.cityId)<0?logPage===0:logPage===pages-1;
     const overlay=game.querySelector('[data-city-result]');overlay.hidden=run.status==='running';
     if(run.status!=='running')region('[data-city-result]',`<div><span>${run.status==='won'?'CITY PROTECTED':'CITY OFFLINE'}</span><h2>${run.status==='won'?(SCENARIOS[run.scenario]?.kind==='restore'?'도시 복구 완료':'도시 유지 성공'):(run.endReason||'도시가 멈췄다')}</h2><p>방어 ${run.stats.defeated} · 배송 ${run.stats.deliveries} · ${time(run.time)}</p>${run.status==='won'?button('continue','계속 운영하기'):button('restart','다시 시작하기')}</div>`);
-    const notification=game.querySelector('[data-city-toast]');notification.hidden=!toast||performance.now()>toastUntil;if(!notification.hidden)notification.textContent=toast;
+    updateToast();
   }
   function paint(interpolation,frameTime){renderer?.draw(run,{selected,layer,homeLoop:panel==='city'&&cityPage==='homeostasis'?homeLoop:null,editor,interpolation,frameTime,paused:!!editor||atStart||speed===0||run.status!=='running',selectedKind,selectedWall:panel==='frontier'&&front==='skin'?wall:null,infectionPick:is3d&&panel==='infection'&&!!biology.picking,infectionRoutes:pathogenDef(biology.record)?.routes||['skin','airway','gut'],inset:is3d?0:editor?(game?.querySelector('[data-city-layout-editor]')?.offsetHeight||210)+12:panel&&sheetLayout.matches?308:0});}
   function select(id){
@@ -206,7 +223,7 @@ export function createCityGame(data,options={}){
     else if(action==='home-focus'){renderer?.focus?.(homePoint(run.layout,id),true);}
     else if(action==='home-action'||action==='home-function'){const result=command(run,action,id,data);if(result.text){toast=result.text;toastUntil=performance.now()+2200;}save();}
     else if(action==='bio-page')biology.page=id;
-    else if(action==='bio-drug'){biology.drug=id;if(id==='oxacillin')biology.route='iv';run.drug=id;}
+    else if(action==='bio-drug'){biology.drug=id;if(id==='oxacillin')biology.route='iv';run.drug=id;savePending=true;}
     else if(action==='bio-focus')renderer?.focus?.(siteAt(run.layout,id));
     else if(['lab-expose','lab-medicine','lab-response','lab-immune'].includes(action)){
       const key=action==='lab-expose'?(biology.record==='IMM-VIRUS'?'immune-challenge':'expose'):action==='lab-medicine'?'medicine':action==='lab-immune'?'immune-challenge':'response';
@@ -251,7 +268,12 @@ export function createCityGame(data,options={}){
     }else{const result=command(run,action,id,data);if(result.text){toast=result.text;toastUntil=performance.now()+3000;}if(action==='continue')speed=1;save();}
     update();if(action==='map-tools'&&mapTools)game.querySelector('[data-city-action="map-tools-close"]')?.focus({preventScroll:true});renderer?.invalidate();paint();return true;
   }
-  function layoutEvent(action,value){if(!editor)return;editor.event(action,value);if(action!=='preview')update();renderer?.invalidate();paint();}
+  function layoutEvent(action,value){
+    if(!editor||editor.event(action,value)===false)return;
+    if(action==='preview')previewPending=true;
+    else updateEditor();
+    renderer?.invalidate();paint();
+  }
   async function openInformation(button){
     if(information||button.disabled)return;
     const request=++informationRequest,root=game;button.disabled=true;button.textContent='불러오는 중';
@@ -301,8 +323,24 @@ export function createCityGame(data,options={}){
     game.addEventListener('click',e=>{if(e.target.closest('[data-card-open]')){speed=0;save();}},{signal:abort.signal});
     const callbacks={update(dt){
       if(!active||document.hidden)return;
-      if(!editor&&!atStart&&run.status==='running'&&speed>0){renderer?.captureMotion?.(run);renderer?.updatePilot?.(run,dt);for(let n=0;n<speed;n++)tickCity(run,dt,data,is3d?theme:false);}
-      hud+=dt;saveClock+=dt;if(hud>.4){hud=0;update();}if(saveClock>5){saveClock=0;save();}
+      if(!editor&&!atStart&&run.status==='running'&&speed>0){
+        renderer?.captureMotion?.(run);renderer?.updatePilot?.(run,dt);
+        for(let n=0;n<speed;n++)tickCity(run,dt,data,is3d?theme:false);
+        hudPending=savePending=true;
+      }
+      hud+=dt;saveClock+=dt;
+      if(hud>.4){
+        hud=0;
+        if(hudPending)update();
+        else{
+          if(previewPending)updateEditor();
+          if(toast)updateToast();
+        }
+      }
+      if(saveClock>5){
+        saveClock=0;
+        if(savePending){const failed=storageFailed;save();if(storageFailed!==failed)hudPending=true;}
+      }
     },render:paint};
     loop=options.loop?options.loop(callbacks):GameLoop({context:canvas.getContext('2d'),clearCanvas:false,blur:true,...callbacks});
     update();paint();loop.start();

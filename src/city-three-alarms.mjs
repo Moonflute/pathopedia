@@ -1,4 +1,5 @@
 import * as T from './vendor/three/three.module.min.js';
+import {markInstanceRange} from './city-three-instances.mjs';
 import {WALLS,wallOpen} from './city-frontier-data.mjs';
 import {CITY_ENTRIES} from './city-world.mjs';
 import {groundPoint} from './city-three-layout.mjs';
@@ -22,21 +23,46 @@ export function createCityAlarms(map,{focus,signal}){
  const beacons=new T.InstancedMesh(new T.BoxGeometry(1,1,1),new T.MeshBasicMaterial({color:0xffffff}),16);root.add(rings,beacons);
  for(const m of [rings,beacons]){m.frustumCulled=false;m.instanceMatrix.setUsage(T.DynamicDrawUsage);}root.name='infection-location-alarms';
  const feed=document.createElement('nav');feed.className='cc-infection-feed';feed.setAttribute('aria-label','감염 현장 경보');map.append(feed);
- let active=[],last=-Infinity;
+ let active=[],last=-Infinity,animated=-Infinity,run=null;
+ rings.count=beacons.count=0;feed.hidden=true;
  const buttons=Array.from({length:8},(_,i)=>{const b=document.createElement('button');b.type='button';b.className='cc-alarm-location';b.addEventListener('click',()=>{focus(active[i]?.point,true);expand(false);},{signal});feed.append(b);return b;});
  const more=document.createElement('button');more.type='button';more.className='cc-alarm-more';more.setAttribute('aria-expanded','false');feed.append(more);
  function expand(value){feed.dataset.expanded=String(value);more.setAttribute('aria-expanded',String(value));more.textContent=value?'접기':active.length+'곳';more.setAttribute('aria-label',value?'감염 경보 접기':'감염 경보 '+active.length+'곳 펼치기');}
  more.addEventListener('click',()=>expand(feed.dataset.expanded!=='true'),{signal});
  feed.addEventListener('keydown',e=>{if(e.key==='Escape'&&feed.dataset.expanded==='true'){e.stopPropagation();expand(false);more.focus();}},{signal});
- function put(m,index,p,y,sx,sy,sz,tint,flat=false){dummy.position.set(p.x,y,p.z);dummy.rotation.set(flat?Math.PI/2:0,0,0);dummy.scale.set(sx,sy,sz);dummy.updateMatrix();m.setMatrixAt(index,dummy.matrix);m.setColorAt(index,color.setHex(tint));}
- return {root,update(s,hidden=false){
-  root.visible=!hidden;feed.hidden=hidden||!active.length;if(hidden)return;
-  if(s.time<last||s.time-last>.3||last===-Infinity){active=cityAlarmPoints(s);last=s.time;feed.hidden=!active.length;for(let i=0;i<buttons.length;i++){buttons[i].hidden=!active[i];if(active[i])buttons[i].textContent='⚠ '+active[i].text+' ↗';}expand(active.length>1&&feed.dataset.expanded==='true');}more.hidden=active.length<(compact.matches?2:4);
-  let n=0,k=0;
-  for(const [i,a] of active.entries()){
-   for(let j=0;j<3;j++){const q=(s.time*.38+i*.13+j/3)%1,r=1.5+q*(a.inside?6:4);put(rings,n++,a.point,.13+j*.018,r,r,r,a.color,true);}
-   put(beacons,k++,a.point,3.9,.18,1.3,.18,a.color);put(beacons,k++,a.point,2.9,.24,.24,.24,a.color);
+ function put(m,index,p,y,sx,sy,sz,tint,flat=false){dummy.position.set(p.x,y,p.z);dummy.rotation.set(flat?Math.PI/2:0,0,0);dummy.scale.set(sx,sy,sz);dummy.updateMatrix();m.setMatrixAt(index,dummy.matrix);if(tint!=null)m.setColorAt(index,color.setHex(tint));}
+ function refresh(s){
+  const previous=active;
+  run=s;last=s.time;active=cityAlarmPoints(s);
+  for(let i=0;i<buttons.length;i++){
+   const a=active[i],button=buttons[i];
+   if(button.hidden!==!a)button.hidden=!a;
+   if(a&&previous[i]?.text!==a.text)button.textContent='⚠ '+a.text+' ↗';
+   if(!a)continue;
+   put(beacons,2*i,a.point,3.9,.18,1.3,.18,a.color);
+   put(beacons,2*i+1,a.point,2.9,.24,.24,.24,a.color);
   }
-  rings.count=n;beacons.count=k;for(const m of [rings,beacons]){m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true;}
+  if(active.length!==previous.length)expand(active.length>1&&feed.dataset.expanded==='true');
+  beacons.count=2*active.length;rings.count=3*active.length;
+  markInstanceRange(beacons.instanceMatrix,0,beacons.count);
+  markInstanceRange(beacons.instanceColor,0,beacons.count);
+ }
+ return {root,update(s,hidden=false){
+  root.visible=!hidden;
+  if(hidden){if(!feed.hidden)feed.hidden=true;run=null;return;}
+  const changed=run!==s||s.time<last||s.time-last>.3;
+  if(changed)refresh(s);
+  if(feed.hidden!==!active.length)feed.hidden=!active.length;
+  if(!active.length)return;
+  const hideMore=active.length<(compact.matches?2:4);
+  if(more.hidden!==hideMore)more.hidden=hideMore;
+  if(!changed&&animated===s.time)return;
+  animated=s.time;
+  let n=0;
+  for(const [i,a] of active.entries()){
+   for(let j=0;j<3;j++){const q=(s.time*.38+i*.13+j/3)%1,r=1.5+q*(a.inside?6:4);put(rings,n++,a.point,.13+j*.018,r,r,r,changed?a.color:null,true);}
+  }
+  markInstanceRange(rings.instanceMatrix,0,n);
+  if(changed)markInstanceRange(rings.instanceColor,0,n);
  },dispose(){feed.remove();}};
 }

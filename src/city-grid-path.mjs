@@ -1,3 +1,18 @@
+import {CITY_BOUNDS} from './city-world.mjs';
+
+const cardinalSteps=[[1,0],[0,1],[-1,0],[0,-1]];
+// Cache only integer terrain checks for one compiled network. Route costs,
+// including discounts for previously built streets, remain live.
+export function gridClearance(test){
+ const {left,right,top,bottom}=CITY_BOUNDS,width=right-left+1;
+ const states=new Int8Array(width*(bottom-top+1));
+ return (col,row)=>{
+  if(col<left||col>right||row<top||row>bottom||!Number.isInteger(col)||!Number.isInteger(row))return test(col,row);
+  const i=(row-top)*width+col-left;
+  if(!states[i])states[i]=test(col,row)?1:-1;
+  return states[i]>0;
+ };
+}
 // Bounded, deterministic A*. Callers cache the compiled town, never search on draw.
 export function gridPath(start,end,allowed,cost=()=>1,limit=6000){
  const key=p=>p.col+','+p.row,goal=key(end),heap=[],scores=new Map([[key(start),0]]),previous=new Map();
@@ -8,7 +23,13 @@ export function gridPath(start,end,allowed,cost=()=>1,limit=6000){
  while(heap.length&&visited++<limit){
   const p=pop(),k=key(p);if(p.g!==scores.get(k))continue;
   if(k===goal){const out=[];let q=p;while(q){out.push({x:q.col,z:q.row});q=previous.get(key(q));}return out.reverse();}
-  for(const [dx,dz] of [[1,0],[0,1],[-1,0],[0,-1]]){const q={col:p.col+dx,row:p.row+dz},j=key(q);if(!allowed(q))continue;const turn=p.dx!=null&&(p.dx!==dx||p.dz!==dz)?.12:0,g=p.g+cost(q)+turn;if(g>=(scores.get(j)??Infinity))continue;scores.set(j,g);previous.set(j,p);push({...q,dx,dz,g,f:g+heuristic(q)});}
+  for(const [dx,dz] of cardinalSteps){
+   const q={col:p.col+dx,row:p.row+dz};
+   if(!allowed(q))continue;
+   const j=key(q),turn=p.dx!=null&&(p.dx!==dx||p.dz!==dz)?.12:0,g=p.g+cost(q)+turn;
+   if(g>=(scores.get(j)??Infinity))continue;
+   scores.set(j,g);previous.set(j,p);push({col:q.col,row:q.row,dx,dz,g,f:g+heuristic(q)});
+  }
  }
  return null;
 }
@@ -45,13 +66,33 @@ export function roadNavigator(lines){
   if(axis){const lo=Math.min(a[axis],b[axis]),hi=Math.max(a[axis],b[axis]);for(let n=Math.floor(lo)+1;n<hi-1e-7;n++)parts.push({...a,[axis]:n});parts.splice(1,parts.length-1,...parts.slice(1).sort((p,q)=>(p[axis]-q[axis])*Math.sign(b[axis]-a[axis])));}
   parts.push(b);for(let j=1;j<parts.length;j++)edge(parts[j-1],parts[j],line.oneWay===true,line.layer,junctions);
  }}
+ // Edges can span multiple buckets. A stamp per edge avoids allocating a Set
+ // for each worker and leaves the public edge data unchanged.
+ const seen=new Uint32Array(edges.length);
+ let stamp=0;
  function nearest(p){
-  const x=Math.floor(p.x/4),z=Math.floor(p.z/4),seen=new Set();let best=null;
+  if(!edges.length)return null;
+  if(++stamp>0xffffffff){seen.fill(0);stamp=1;}
+  const x=Math.floor(p.x/4),z=Math.floor(p.z/4);
+  let best=null,bestX,bestZ,range=Infinity;
   for(let r=0;r<=32;r++){
-   for(let dx=-r;dx<=r;dx++)for(let dz=-r;dz<=r;dz++){if(r&&Math.max(Math.abs(dx),Math.abs(dz))!==r)continue;for(const e of buckets.get((x+dx)+','+(z+dz))||[]){if(seen.has(e.id))continue;seen.add(e.id);const t=Math.max(0,Math.min(1,((p.x-e.a.x)*(e.b.x-e.a.x)+(p.z-e.a.z)*(e.b.z-e.a.z))/(e.length*e.length))),point={x:e.a.x+(e.b.x-e.a.x)*t,z:e.a.z+(e.b.z-e.a.z)*t},d=distance(p,point);if(!best||d<best.distance-1e-8)best={point,edge:e,distance:d};}}
-   if(best&&best.distance<=Math.min(p.x-(x-r)*4,(x+r+1)*4-p.x,p.z-(z-r)*4,(z+r+1)*4-p.z)+1e-7)return best;
+   for(let dx=-r;dx<=r;dx++)for(let dz=-r;dz<=r;dz+=Math.abs(dx)===r?1:2*r){
+    const bucket=buckets.get((x+dx)+','+(z+dz));
+    if(!bucket)continue;
+    for(const e of bucket){
+     if(seen[e.id]===stamp)continue;
+     seen[e.id]=stamp;
+     const vx=e.b.x-e.a.x,vz=e.b.z-e.a.z;
+     const t=Math.max(0,Math.min(1,((p.x-e.a.x)*vx+(p.z-e.a.z)*vz)/(e.length*e.length)));
+     const px=e.a.x+vx*t,pz=e.a.z+vz*t,ax=p.x-px,az=p.z-pz;
+     if(ax*ax+az*az>=range*range)continue;
+     const d=Math.hypot(ax,az);
+     if(d<range-1e-8){best=e;bestX=px;bestZ=pz;range=d;}
+    }
+   }
+   if(best&&range<=Math.min(p.x-(x-r)*4,(x+r+1)*4-p.x,p.z-(z-r)*4,(z+r+1)*4-p.z)+1e-7)break;
   }
-  return best;
+  return best?{point:{x:bestX,z:bestZ},edge:best,distance:range}:null;
  }
  const cache=new Map();
  function route(a,b){

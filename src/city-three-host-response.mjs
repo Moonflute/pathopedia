@@ -1,4 +1,5 @@
 import * as T from './vendor/three/three.module.min.js';
+import {markInstanceRange} from './city-three-instances.mjs';
 import {groundPoint} from './city-three-layout.mjs';
 import {siteAt,cityDistrict,compileLayout} from './city-tile-layout.mjs';
 import {hostPaths,TRAFFIC_LABELS} from './city-immune-traffic.mjs';
@@ -40,9 +41,9 @@ export function createHostResponseScene(map=null){
  const tags=map?Array.from({length:4},()=>{const e=document.createElement('span');e.className='cc-world-stage';e.hidden=true;map.append(e);return e;}):[],projected=new T.Vector3();
  let last=-Infinity,run=null,markers=[];
  function put(id,p,y,xs,ys,zs,tint,flat=false,yaw=0){const m=batches[id],n=m.count;if(n>=m.instanceMatrix.count)return;dummy.position.set(p.x,y,p.z);dummy.rotation.set(flat?Math.PI/2:0,yaw,0);dummy.scale.set(xs,ys,zs);dummy.updateMatrix();m.setMatrixAt(n,dummy.matrix);m.setColorAt(n,color.set(tint));m.count++;}
- function line(a,b,width,tint){const m=batches['lymphatic-conduits'],n=m.count;if(n>=m.instanceMatrix.count)return;delta.set(b.x-a.x,(b.y??.18)-(a.y??.18),b.z-a.z);if(delta.length()<.001)return;dummy.position.set((a.x+b.x)/2,((a.y??.18)+(b.y??.18))/2,(a.z+b.z)/2);dummy.quaternion.setFromUnitVectors(up,delta.clone().normalize());dummy.scale.set(width,delta.length(),width);dummy.updateMatrix();m.setMatrixAt(n,dummy.matrix);m.setColorAt(n,color.set(tint));m.count++;}
+ function line(a,b,width,tint){const m=batches['lymphatic-conduits'],n=m.count;if(n>=m.instanceMatrix.count)return;delta.set(b.x-a.x,(b.y??.18)-(a.y??.18),b.z-a.z);const length=delta.length();if(length<.001)return;dummy.position.set((a.x+b.x)/2,((a.y??.18)+(b.y??.18))/2,(a.z+b.z)/2);dummy.quaternion.setFromUnitVectors(up,delta.normalize());dummy.scale.set(width,length,width);dummy.updateMatrix();m.setMatrixAt(n,dummy.matrix);m.setColorAt(n,color.set(tint));m.count++;}
  return {root,update(s,hidden=false){
-  root.visible=!hidden;if(hidden){for(const tag of tags)tag.hidden=true;return;}
+  root.visible=!hidden;if(hidden){for(const tag of tags)if(!tag.hidden)tag.hidden=true;return;}
   if(run===s&&s.time>=last&&s.time-last<.12)return;run=s;last=s.time;for(const m of Object.values(batches))m.count=0;
   const p=s.physiology;if(!p)return;const time=s.time,entries=s.layout?compileLayout(s.layout).entries:{},wide=STYLE.pathogenScale.width,tall=STYLE.pathogenScale.height;
   const activeWalls=new Set([...s.enemies,...p.virions].filter(e=>!e.dead&&e.front==='skin').map(e=>e.wall));
@@ -87,13 +88,14 @@ export function createHostResponseScene(map=null){
   if(bloodLoad(s)>1||p.blood.perfusion<80){const heart=siteAt(s.layout,'heart'),r=2.3+(time*.4)%1;put('response-rings',heart,.18,r,r,r,p.blood.sepsis?0xe67573:0xd9ad60,true);}
   for(const e of p.events)if(time-e.time<2.5&&['memory-recall','neutralized','lymph-arrival','epithelial-repair','extravasation'].includes(e.kind)){const at=groundPoint(e),r=.4+(time-e.time)*.6;put('response-rings',at,.23,r,r,r,e.kind==='neutralized'?0xe1cc87:e.kind==='memory-recall'?0x62d3bc:0xa0dbc2,true);}
   markers=hostStageMarkers(s);
-  for(const m of Object.values(batches)){m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true;}
+  for(const m of Object.values(batches)){markInstanceRange(m.instanceMatrix,0,m.count);markInstanceRange(m.instanceColor,0,m.count);}
  },project(camera,width,height,inset=0,hidden=false){
+  if(hidden||!markers.length){for(const tag of tags)if(!tag.hidden)tag.hidden=true;return;}
   const compact=width<=760||height<=620&&width<=1100,shown=[];let index=0;
   for(const marker of markers){if(index>=(compact?2:4))break;projected.set(marker.point.x,1.6,marker.point.z).project(camera);const x=(projected.x+1)*width/2,y=(1-projected.y)*height/2;
-   if(hidden||projected.z< -1||projected.z>1||x<85||x>width-85||y<(compact?125:155)||y>height-inset-95||shown.some(p=>Math.abs(p.x-x)<175&&Math.abs(p.y-y)<42))continue;
-   const tag=tags[index++];if(!tag)break;tag.hidden=false;tag.textContent=marker.text;tag.style.setProperty('--stage-color',marker.color);tag.style.transform=`translate(${Math.round(x)}px,${Math.round(y)}px) translate(-50%,-100%)`;shown.push({x,y});
+   if(projected.z< -1||projected.z>1||x<85||x>width-85||y<(compact?125:155)||y>height-inset-95||shown.some(p=>Math.abs(p.x-x)<175&&Math.abs(p.y-y)<42))continue;
+   const tag=tags[index++];if(!tag)break;if(tag.hidden)tag.hidden=false;if(tag.textContent!==marker.text)tag.textContent=marker.text;if(tag.style.getPropertyValue('--stage-color')!==marker.color)tag.style.setProperty('--stage-color',marker.color);tag.style.transform=`translate(${Math.round(x)}px,${Math.round(y)}px) translate(-50%,-100%)`;shown.push({x,y});
   }
-  for(;index<tags.length;index++)tags[index].hidden=true;
+  for(;index<tags.length;index++)if(!tags[index].hidden)tags[index].hidden=true;
  },dispose(){for(const tag of tags)tag.remove();for(const m of Object.values(batches)){m.geometry.dispose();m.dispose();}flat.dispose();soft.dispose();}};
 }
